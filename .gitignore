@@ -1,0 +1,45 @@
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# uv
+.uv/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Crawl4AI runtime cache
+.crawl4ai/
+
+# Generated data — reports and logs are run artifacts, not source
+output/*
+!output/.gitkeep
+!output/.gitignore
+logs/*
+!logs/.gitkeep
+!logs/.gitignore
+
+# Lead data — never commit prospect CSVs
+input/*
+!input/.gitkeep
+!input/sample.csv
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

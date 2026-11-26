@@ -1,0 +1,33 @@
+industries:
+  - IT services
+  - software development
+  - web development
+  - SaaS
+  - digital agency
+  - consulting
+company_sizes:
+  min_employees: 5
+  max_employees: 500
+positive_signals:
+  - offers IT services
+  - offers web development
+  - offers software development
+  - builds or maintains client applications
+  - mentions automation, integrations, APIs, or AI
+  - growing engineering team
+  - serves SMB or mid-market business clients
+  - clear opportunity to resell AI automation, AI integration, or AI coding assistants
+negative_signals:
+  - no active website
+  - consumer-only product with no services arm
+  - hardware-only or purely offline business
+  - already a direct AI vendor competing with us
+  - unclear business model
+products_to_pitch:
+  - AI automation services
+  - AI integration services
+  - AI coding assistants and tooling
+  - end-to-end AI feature delivery
+scoring:
+  high: 75
+  medium: 50

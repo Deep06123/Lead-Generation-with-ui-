@@ -1,0 +1,7 @@
+new plane for lead generation, 
+here add the every steps create the csv 
+1. normalisation ( filter the csv file )  -> csv file 
+2. classification ( which company is best for us ) -> csv file 
+3. scraping ( which file content is ) how files content is scraped -> csv file 
+4. lead scoring (giving the score the content ) -> csv file 
+5. email drafts ( write the email ) -> csv file 
