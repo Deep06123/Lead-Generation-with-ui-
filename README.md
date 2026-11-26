@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Lead Pipeline
 
 Internal CLI pipeline that validates Apollo CSV exports, analyzes supplied company homepages, scores leads against a configurable ICP, and creates personalized emails for manual review and sending.
@@ -40,3 +41,6 @@ uv run ruff check .
 uv run mypy src
 uv run pytest
 ```
+=======
+# Lead-Generation-with-ui-
+>>>>>>> aa0a23191caf2554504d62fb4478d43fb1f57189
