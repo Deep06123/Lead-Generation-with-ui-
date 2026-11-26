@@ -1,0 +1,34 @@
+industries:
+  - software products and SaaS
+  - startups and scale-ups
+  - ecommerce and marketplaces
+  - fintech and payments
+  - healthtech
+  - edtech
+  - logistics and transport
+  - professional services with a digital product
+company_sizes:
+  min_employees: 2
+  max_employees: 300
+positive_signals:
+  - advertising a web development role (React, Next.js, Node, full-stack JS or TS, PHP, .NET)
+  - hiring their first, second or third developer
+  - the posting describes a defined build, rewrite, migration or integration
+  - the role is contract, short-term or part-time
+  - runs a product or platform they are actively extending
+  - small team visibly carrying more work than it can ship
+negative_signals:
+  - large enterprise with its own engineering organisation
+  - IT services, staffing, consulting or outsourcing company that resells developers
+  - role is outside web development (data science, embedded, QA only, DevOps only, SAP, mainframe)
+  - long-term on-site team seat rather than a project
+  - hires exclusively through HR and procurement
+  - homepage reveals too little to judge the company
+products_to_pitch:
+  - fixed-scope delivery of the advertised build
+  - full web application delivery, front to back
+  - taking one defined project off the team's plate
+  - a short engagement while the permanent hire is still being recruited
+scoring:
+  high: 65
+  medium: 40

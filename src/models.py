@@ -1,6 +1,14 @@
 from enum import StrEnum
 
-from pydantic import BaseModel, EmailStr, Field, HttpUrl, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    HttpUrl,
+    field_validator,
+)
 
 
 class Priority(StrEnum):
@@ -39,13 +47,29 @@ class HomepageContent(BaseModel):
 
 
 class CompanySummary(BaseModel):
+    """What one company's homepage told us.
+
+    `opportunities` and `already_covered` are offering-neutral: an AI prompt
+    set fills them with AI openings, a web-development set with application
+    openings. The original `ai_*` key names stay accepted so prompt sets
+    written before this rename keep working.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
     summary: str
     industry: str | None = None
     services: list[str] = Field(default_factory=list)
     technology_hints: list[str] = Field(default_factory=list)
     business_focus: str | None = None
-    ai_opportunities: list[str] = Field(default_factory=list)
-    already_offers_ai: bool = False
+    opportunities: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("opportunities", "ai_opportunities"),
+    )
+    already_covered: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("already_covered", "already_offers_ai"),
+    )
 
     @property
     def services_offered(self) -> str:
@@ -58,6 +82,9 @@ class LeadScore(BaseModel):
     reason: str
 
 
+WORD_LIMIT = 120
+
+
 class GeneratedEmail(BaseModel):
     subject: str
     opening: str
@@ -67,6 +94,14 @@ class GeneratedEmail(BaseModel):
     @property
     def full_text(self) -> str:
         return "\n\n".join(part for part in (self.opening, self.body, self.cta) if part)
+
+    @property
+    def word_count(self) -> int:
+        return len(self.full_text.split())
+
+    @property
+    def over_limit(self) -> bool:
+        return self.word_count > WORD_LIMIT
 
 
 class ProcessedLead(BaseModel):

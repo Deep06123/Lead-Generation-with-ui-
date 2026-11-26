@@ -34,8 +34,8 @@ def write_scored_csv(results: list[ProcessedLead], path: Path) -> None:
                 "Subject": item.email.subject if item.email else "",
                 "Industry": item.summary.industry or "",
                 "Business Focus": item.summary.business_focus or "",
-                "AI Opportunities": "; ".join(item.summary.ai_opportunities),
-                "Already Offers AI": item.summary.already_offers_ai,
+                "Opportunities": "; ".join(item.summary.opportunities),
+                "Already Covered": item.summary.already_covered,
             }
         )
     pd.DataFrame(rows).to_csv(path, index=False)
@@ -54,8 +54,8 @@ def write_review(results: list[ProcessedLead], path: Path) -> None:
 **Website:** {item.lead.website}  
 **Industry:** {item.summary.industry or "unknown"}  
 **Business focus:** {item.summary.business_focus or "unknown"}  
-**AI opportunities:** {", ".join(item.summary.ai_opportunities) or "none detected"}  
-**Already offers AI:** {item.summary.already_offers_ai}  
+**Opportunities:** {", ".join(item.summary.opportunities) or "none detected"}  
+**Already covered:** {item.summary.already_covered}  
 **Summary:** {item.summary.summary}  
 **Score:** {item.score.score} ({item.score.priority.value})  
 **Reason:** {item.score.reason}  

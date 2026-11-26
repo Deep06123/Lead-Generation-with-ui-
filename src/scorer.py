@@ -2,12 +2,12 @@ from pathlib import Path
 
 import yaml
 
-from src.minimax import MiniMaxClient, render_prompt
+from src.llm import LLMClient, render_prompt
 from src.models import CompanySummary, Lead, LeadScore
 
 
 def score_lead(
-    client: MiniMaxClient,
+    client: LLMClient,
     prompt_file: Path,
     icp_file: Path,
     lead: Lead,

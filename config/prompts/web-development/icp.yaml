@@ -1,0 +1,37 @@
+industries:
+  - travel and tour operators
+  - healthcare clinics and practices
+  - real estate and property management
+  - education and coaching
+  - events and venues
+  - logistics and transport
+  - professional services
+  - trades and field service
+  - hospitality
+company_sizes:
+  min_employees: 3
+  max_employees: 250
+positive_signals:
+  - takes bookings, appointments or enquiries by phone, WhatsApp or email
+  - no online booking, client login or customer portal on the site
+  - coordinates schedules across staff, agents, branches or field teams
+  - produces quotes, itineraries, invoices or contracts by hand
+  - operations likely tracked in spreadsheets
+  - brochure-only site on a template platform
+  - growing team or multiple locations
+negative_signals:
+  - already runs a custom web application or client portal
+  - is itself a web, software or IT agency
+  - sells a software product of its own
+  - large enterprise with an in-house development team
+  - consumer-only or purely offline business
+  - no working website or unclear business model
+products_to_pitch:
+  - custom booking and appointment systems
+  - CRMs and internal admin dashboards
+  - customer portals and self-service flows
+  - quote, invoice and document generation
+  - a website rebuilt with a real application behind it
+scoring:
+  high: 60
+  medium: 45

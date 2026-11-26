@@ -1,0 +1,44 @@
+{% if not run.rows %}
+  <p class="muted empty">No valid leads yet.</p>
+{% else %}
+
+<p class="hint">Click a lead to see the company details and edit its email before you send it.</p>
+
+<div class="leadgrid">
+  {% for row in run.rows %}
+    <button type="button"
+            class="lead lead-{{ row.bucket }}"
+            data-open="/runs/{{ run.id }}/leads/{{ row.index }}"
+            {% if row.bucket == "pending" %}disabled{% endif %}>
+      <span class="lead-score">
+        {% if row.score is not none %}
+          {{ row.score }}
+        {% elif row.bucket == "failed" %}
+          !
+        {% else %}
+          <span class="spinner"></span>
+        {% endif %}
+      </span>
+      <span class="lead-main">
+        <span class="lead-co">{{ row.company }}</span>
+        <span class="lead-sub">
+          {% if row.bucket == "failed" %}
+            could not be processed
+          {% elif row.priority %}
+            {{ row.priority }} priority
+            {% if row.has_email %} &middot; email drafted{% endif %}
+          {% else %}
+            working&hellip;
+          {% endif %}
+        </span>
+      </span>
+      <span class="lead-tags">
+        {% if row.edited %}<span class="flag flag-ok">edited</span>{% endif %}
+        {% if row.over_limit %}<span class="flag flag-warn">long</span>{% endif %}
+        {% if row.unverified_email %}<span class="flag">unverified</span>{% endif %}
+      </span>
+    </button>
+  {% endfor %}
+</div>
+
+{% endif %}

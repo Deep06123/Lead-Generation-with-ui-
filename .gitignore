@@ -38,6 +38,9 @@ input/*
 !input/.gitkeep
 !input/sample.csv
 
+# Dashboard uploads — real prospect data
+uploads/
+
 # Editors / OS
 .vscode/
 .idea/

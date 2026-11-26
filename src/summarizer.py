@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from src.minimax import MiniMaxClient, render_prompt
+from src.llm import LLMClient, render_prompt
 from src.models import CompanySummary, HomepageContent, Lead
 
 
 def summarize_company(
-    client: MiniMaxClient,
+    client: LLMClient,
     prompt_file: Path,
     lead: Lead,
     homepage: HomepageContent,

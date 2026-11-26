@@ -1,0 +1,18 @@
+{# Shared by the upload form and the input/ folder form. #}
+<div class="runopts">
+  <label class="opt">
+    <span class="opt-label">Prompt set</span>
+    <select name="prompt_set">
+      {% for s in prompt_sets %}
+        <option value="{{ s.slug }}">{{ s.name }}</option>
+      {% endfor %}
+    </select>
+    <span class="opt-hint">What you're selling. <a href="/prompts">Manage</a></span>
+  </label>
+
+  <label class="opt opt-narrow">
+    <span class="opt-label">Time limit</span>
+    <input type="number" name="timeout_minutes" value="{{ default_timeout }}" min="1" max="600">
+    <span class="opt-hint">minutes per file</span>
+  </label>
+</div>

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}{{ run.filename }} — Lead Pipeline{% endblock %}
+{% block content %}
+
+<section class="runhead">
+  <div>
+    <h1>{{ run.filename }}</h1>
+    <p class="muted sm">
+      Prompt set: <strong>{{ run.prompt_set_name or run.prompt_set_slug }}</strong>
+      &middot; limit {{ run.timeout_minutes }} min
+      &middot; run {{ run.id }}
+    </p>
+    {% if run.source_note %}
+      <p class="muted sm">Read as: {{ run.source_note }}</p>
+    {% endif %}
+  </div>
+  <div class="downloads">
+    <a class="btn" href="/runs/{{ run.id }}/download/scored.csv">scored.csv</a>
+    <a class="btn" href="/runs/{{ run.id }}/download/review.md">review.md</a>
+    <a class="btn" href="/runs/{{ run.id }}/download/clean.csv">clean.csv</a>
+    <a class="btn" href="/runs/{{ run.id }}/download/validation.csv">validation.csv</a>
+    {% if run.is_done %}
+      <form method="post" action="/runs/{{ run.id }}/delete"
+            data-confirm="Delete this run? Its uploaded file and reports go too. This cannot be undone.">
+        <button class="btn btn-danger" type="submit">Delete run</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+
+<div id="cards"
+     data-poll="/runs/{{ run.id }}/cards"
+     data-done="{{ 'true' if run.is_done else 'false' }}">
+  {% include "_cards.html" %}
+</div>
+
+<div id="rows" data-poll="/runs/{{ run.id }}/rows">
+  {% include "_rows.html" %}
+</div>
+
+<dialog id="detail" class="modal">
+  <button class="modal-x" type="button" data-close-modal aria-label="Close">&times;</button>
+  <div id="detail-body"></div>
+</dialog>
+
+{% endblock %}

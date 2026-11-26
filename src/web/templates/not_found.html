@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <h1>Run not found</h1>
+  <p class="lede">
+    No run with id <code>{{ run_id }}</code>. Past runs are restored from
+    <code>uploads/</code> at startup — if this one is missing, its folder was
+    deleted or its <code>run.json</code> could not be read.
+  </p>
+  <p><a class="btn btn-primary" href="/">Start a new run</a></p>
+</section>
+{% endblock %}

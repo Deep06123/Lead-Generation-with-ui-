@@ -2,6 +2,40 @@ from pydantic import ValidationError
 
 from src.models import Lead, ValidationIssue, ValidationResult
 
+FIELD_LABELS = {
+    "company": "company name",
+    "website": "website",
+    "contact_name": "contact name",
+    "title": "title",
+    "email": "email address",
+}
+
+
+def describe(exc: ValidationError, row: dict[str, object]) -> str:
+    """Turn a Pydantic error into something a person can act on.
+
+    The raw dump names internal types and URLs to Pydantic's docs; what the
+    reader needs is which column was wrong and what it contained.
+    """
+    parts: list[str] = []
+    for error in exc.errors():
+        field = str(error["loc"][0]) if error["loc"] else "row"
+        label = FIELD_LABELS.get(field, field)
+        value = str(row.get(field, "")).strip()
+
+        if not value:
+            parts.append(f"missing {label}")
+        elif field == "website":
+            parts.append(f"unusable website ({value[:60]})")
+        elif field == "email":
+            parts.append(f"invalid email address ({value[:60]})")
+        else:
+            parts.append(f"invalid {label} ({value[:40]})")
+
+    # Same complaint on several fields reads worse than one mention of each.
+    unique = list(dict.fromkeys(parts))
+    return "; ".join(unique) if unique else str(exc)
+
 
 def validate_rows(rows: list[dict[str, object]]) -> ValidationResult:
     leads: list[Lead] = []
@@ -14,7 +48,7 @@ def validate_rows(rows: list[dict[str, object]]) -> ValidationResult:
         try:
             lead = Lead.model_validate(row)
         except ValidationError as exc:
-            issues.append(ValidationIssue(row=row_number, reason=str(exc)))
+            issues.append(ValidationIssue(row=row_number, reason=describe(exc, row)))
             continue
 
         company_key = lead.company.casefold()

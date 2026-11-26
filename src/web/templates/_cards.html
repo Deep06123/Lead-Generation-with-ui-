@@ -1,0 +1,63 @@
+<div class="status-line" data-status="{{ run.status }}">
+  {% if run.status == "queued" %}
+    Queued — {{ run.queue_position }} file{{ "" if run.queue_position == 1 else "s" }} ahead.
+    Files run one at a time to stay under provider rate limits.
+  {% elif run.status == "validating" %}
+    Reading the file&hellip;
+  {% elif run.status == "processing" %}
+    Processing {{ run.processed }} of {{ run.valid }} leads&hellip;
+  {% elif run.status == "error" %}
+    <span class="err">Run failed — {{ run.error }}</span>
+  {% elif run.timed_out %}
+    Stopped at the {{ run.timeout_minutes }}-minute limit.
+    {{ run.processed - run.skipped }} of {{ run.valid }} leads finished; the rest were skipped.
+  {% else %}
+    Finished. {{ run.processed }} of {{ run.valid }} leads processed.
+  {% endif %}
+</div>
+
+<div class="progress"><div class="bar" style="width: {{ run.percent }}%"></div></div>
+
+<div class="cards">
+  <div class="card">
+    <div class="num">{{ run.total_rows }}</div>
+    <div class="lbl">Uploaded</div>
+    <div class="sub">rows in file</div>
+  </div>
+  <div class="card card-ready">
+    <div class="num">{{ run.ready }}</div>
+    <div class="lbl">Ready</div>
+    <div class="sub">score &ge; {{ run.high_threshold }}</div>
+  </div>
+  <div class="card card-review">
+    <div class="num">{{ run.review }}</div>
+    <div class="lbl">Review</div>
+    <div class="sub">{{ run.medium_threshold }}&ndash;{{ run.high_threshold - 1 }}</div>
+  </div>
+  <div class="card card-skip">
+    <div class="num">{{ run.skip }}</div>
+    <div class="lbl">Skip</div>
+    <div class="sub">below {{ run.medium_threshold }}</div>
+  </div>
+  <div class="card card-failed">
+    <div class="num">{{ run.failed }}</div>
+    <div class="lbl">Failed</div>
+    <div class="sub">errors</div>
+  </div>
+  {% if run.skipped %}
+  <div class="card card-skipped">
+    <div class="num">{{ run.skipped }}</div>
+    <div class="lbl">Skipped</div>
+    <div class="sub">out of time</div>
+  </div>
+  {% endif %}
+</div>
+
+<p class="muted validation">
+  {{ run.valid }} valid &middot; {{ run.invalid }} invalid &middot; {{ run.duplicates }} duplicates removed
+  {%- if run.llm_calls %}
+    &middot; {{ "{:,}".format(run.total_tokens) }} tokens this run
+    ({{ "{:,}".format(run.input_tokens) }} in / {{ "{:,}".format(run.output_tokens) }} out,
+    {{ run.llm_calls }} calls)
+  {%- endif %}
+</p>

@@ -1,7 +1,10 @@
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
+
+from src.llm import PROVIDERS, find_configured_provider, resolve_provider
 
 
 class Settings(BaseModel):
@@ -10,11 +13,14 @@ class Settings(BaseModel):
     log_file: Path = Path("logs/pipeline.log")
     icp_file: Path = Path("config/icp.yaml")
     prompts_dir: Path = Path("config/prompts")
-    request_timeout: float = 20.0
+    request_timeout: float = 120.0
     user_agent: str = "LeadPipeline/0.1 (+internal research)"
-    minimax_base_url: str = "https://api.minimax.io/v1"
-    minimax_model: str = "MiniMax-M2.1"
-    minimax_api_key: str | None = None
+
+    llm_provider: str = "minimax"
+    llm_api_key: str | None = None
+    llm_base_url: str = ""
+    llm_model: str = ""
+
     quiet_terminal: bool = False
 
     def resolve(self, path: Path) -> Path:
@@ -24,15 +30,60 @@ class Settings(BaseModel):
         self.resolve(self.output_dir).mkdir(parents=True, exist_ok=True)
         self.resolve(self.log_file).parent.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def model_name(self) -> str:
+        return self.llm_model or resolve_provider(self.llm_provider).default_model
+
+    @property
+    def has_api_key(self) -> bool:
+        provider = resolve_provider(self.llm_provider)
+        return bool(self.llm_api_key) or not provider.needs_key
+
+    def describe_llm(self) -> str:
+        return f"{self.llm_provider} / {self.model_name}"
+
 
 def load_settings() -> Settings:
-    import os
+    """Read provider configuration from the environment.
 
+    Resolution order for the provider:
+      1. LLM_PROVIDER, if set.
+      2. Whichever provider's own API key is present (so dropping
+         OPENAI_API_KEY into .env is enough to switch).
+      3. minimax, the original default.
+
+    Each provider also accepts its own native key name (OPENAI_API_KEY,
+    ANTHROPIC_API_KEY, ...), with LLM_API_KEY as a provider-neutral override.
+    """
     load_dotenv()
+
+    provider_name = os.getenv("LLM_PROVIDER", "").strip().lower()
+    if not provider_name:
+        provider_name = find_configured_provider() or "minimax"
+    provider = resolve_provider(provider_name)
+
+    api_key = os.getenv("LLM_API_KEY") or os.getenv(provider.key_env) or None
+    base_url = os.getenv("LLM_BASE_URL", "").strip()
+    model = os.getenv("LLM_MODEL", "").strip()
+
+    # Honour the original MINIMAX_* variables so existing .env files keep working.
+    if provider.name == "minimax":
+        api_key = api_key or os.getenv("MINIMAX_API_KEY")
+        base_url = base_url or os.getenv("MINIMAX_BASE_URL", "")
+        model = model or os.getenv("MINIMAX_MODEL", "")
+
     quiet = os.getenv("LEAD_PIPELINE_QUIET", "").lower() in {"1", "true", "yes"}
+    timeout = float(os.getenv("LLM_TIMEOUT", "120"))
+
     return Settings(
-        minimax_api_key=os.getenv("MINIMAX_API_KEY"),
-        minimax_base_url=os.getenv("MINIMAX_BASE_URL", "https://api.minimax.io/v1"),
-        minimax_model=os.getenv("MINIMAX_MODEL", "MiniMax-M2.1"),
+        llm_provider=provider.name,
+        llm_api_key=api_key,
+        llm_base_url=base_url or provider.base_url,
+        llm_model=model or provider.default_model,
+        request_timeout=timeout,
         quiet_terminal=quiet,
     )
+
+
+def provider_names() -> list[str]:
+    return sorted(PROVIDERS)

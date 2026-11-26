@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Prompt sets — Lead Pipeline{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Prompt sets</h1>
+  <p class="lede">
+    One set per thing you sell. A set holds the three prompts the pipeline runs — company
+    summary, lead score, cold email — plus the ICP those scores are measured against.
+    Pick a set when you start a run.
+  </p>
+</section>
+
+{% if error %}<p class="banner banner-error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="banner banner-ok">{{ notice }}</p>{% endif %}
+
+<div class="setlist">
+  {% for s in sets %}
+    <article class="setcard">
+      <div class="setcard-main">
+        <h2>
+          <a href="/prompts/{{ s.slug }}">{{ s.name }}</a>
+          {% if s.is_default %}<span class="flag">default</span>{% endif %}
+        </h2>
+        <p class="muted sm">
+          {% if s.targets %}Targets: {{ s.targets }}{% else %}<em>no industries listed</em>{% endif %}
+        </p>
+        <p class="muted sm"><code>config/prompts/{% if not s.is_default %}{{ s.slug }}/{% endif %}</code></p>
+      </div>
+      <div class="setcard-actions">
+        <a class="btn btn-sm" href="/prompts/{{ s.slug }}">Edit</a>
+        {% if not s.is_default %}
+          <form method="post" action="/prompts/{{ s.slug }}/delete"
+                data-confirm="Delete the '{{ s.name }}' prompt set? This cannot be undone.">
+            <button class="btn btn-sm btn-danger" type="submit">Delete</button>
+          </form>
+        {% endif %}
+      </div>
+    </article>
+  {% endfor %}
+</div>
+
+<section class="newset">
+  <h2>New prompt set</h2>
+  <form method="post" action="/prompts" class="newset-form">
+    <label class="opt">
+      <span class="opt-label">Name</span>
+      <input type="text" name="name" placeholder="Web development" required>
+      <span class="opt-hint">What you're selling with this set</span>
+    </label>
+    <label class="opt">
+      <span class="opt-label">Start from</span>
+      <select name="copy_from">
+        {% for s in sets %}<option value="{{ s.slug }}">{{ s.name }}</option>{% endfor %}
+      </select>
+      <span class="opt-hint">Copies that set's four files, then you edit them</span>
+    </label>
+    <button class="btn btn-primary" type="submit">Create</button>
+  </form>
+</section>
+
+{% endblock %}

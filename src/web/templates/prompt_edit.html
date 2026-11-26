@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}{{ set.name }} — Prompt sets{% endblock %}
+{% block content %}
+
+{% set guide = {
+  "summary": ("Step 1 — read the homepage", "Asked once per company. Produces the industry, services and opportunities the next two steps rely on.", "{company} {website} {homepage_text}"),
+  "score":   ("Step 2 — score the fit",     "Scored against the ICP below. Must return score, priority and reason.", "{icp} {lead} {summary}"),
+  "email":   ("Step 3 — draft the email",   "Writes subject, opening, body and CTA. Keep it under 120 words.", "{lead} {summary} {score}"),
+  "icp":     ("Who you're targeting",       "YAML. Drives scoring and the Ready/Review/Skip thresholds on the dashboard.", "")
+} %}
+
+<section class="runhead">
+  <div>
+    <h1>{{ set.name }}</h1>
+    <p class="muted sm"><a href="/prompts">&larr; All prompt sets</a></p>
+  </div>
+</section>
+
+{% if error %}<p class="banner banner-error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="banner banner-ok">{{ notice }}</p>{% endif %}
+
+<nav class="tabs">
+  {% for key in ["summary", "score", "email", "icp"] %}
+    <a class="tab {% if tab == key %}tab-on{% endif %}" href="/prompts/{{ set.slug }}?tab={{ key }}">
+      {{ "ICP" if key == "icp" else key }}
+    </a>
+  {% endfor %}
+</nav>
+
+<form method="post" action="/prompts/{{ set.slug }}/save" class="editor">
+  <input type="hidden" name="which" value="{{ tab }}">
+
+  <div class="editor-head">
+    <strong>{{ guide[tab][0] }}</strong>
+    <p class="muted sm">{{ guide[tab][1] }}</p>
+    {% if guide[tab][2] %}
+      <p class="muted sm">
+        Required placeholders: <code>{{ guide[tab][2] }}</code>.
+        For a literal brace in a JSON example, double it: <code>{{ '{{' }}</code>
+      </p>
+    {% endif %}
+  </div>
+
+  <textarea name="text" rows="24" spellcheck="false">{{ files[tab] }}</textarea>
+
+  <div class="d-actions">
+    <button class="btn btn-primary" type="submit">Save {{ tab }}</button>
+    <a class="btn" href="/prompts">Done</a>
+    <span class="muted sm d-note">Checked before saving — a broken prompt is rejected.</span>
+  </div>
+</form>
+
+{% endblock %}

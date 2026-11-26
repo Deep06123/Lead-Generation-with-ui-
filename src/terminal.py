@@ -39,7 +39,8 @@ def make_progress(total: int, description: str) -> Progress:
 
 
 def info(message: str) -> None:
-    _console.print(f"[cyan][i][/cyan] {message}")
+    # Escape the bracket: Rich would otherwise read "[i]" as an italic tag.
+    _console.print(f"[cyan]\\[i][/cyan] {message}")
 
 
 def success(message: str) -> None:
@@ -56,3 +57,7 @@ def error(message: str) -> None:
 
 def section(title: str) -> None:
     _console.rule(f"[bold]{title}")
+
+
+def print_table(table: object) -> None:
+    _console.print(table)

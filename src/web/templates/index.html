@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block content %}
+
+<section class="hero">
+  <h1>Score a lead list</h1>
+  <p class="lede">
+    Drop in an Apollo export as CSV or Excel. Each company's homepage is read, scored
+    against <code>config/icp.yaml</code>, and turned into a draft email you can copy by hand.
+  </p>
+  <p class="muted sm">Model: <code>{{ llm }}</code></p>
+</section>
+
+{% if error %}
+  <p class="banner banner-error">{{ error }}</p>
+{% endif %}
+{% if notice %}
+  <p class="banner banner-ok">{{ notice }}</p>
+{% endif %}
+
+{% if not has_api_key %}
+  <p class="banner banner-warn">
+    <strong>{{ key_env }} is not set.</strong>
+    Uploads will validate and dedupe, but scoring and drafting will not run.
+  </p>
+{% endif %}
+
+<form method="post" action="/runs" enctype="multipart/form-data">
+  <div class="uploader">
+    <label class="drop" for="file">
+      <span class="drop-title">Choose files</span>
+      <span class="drop-hint">.csv &nbsp;.xlsx &nbsp;.xls &mdash; pick as many as you like</span>
+      <input type="file" id="file" name="files" accept=".csv,.xlsx,.xls,.xlsm" multiple required>
+      <span class="drop-name" data-filename>No file selected</span>
+    </label>
+    <button type="submit" class="btn btn-primary">Start run</button>
+  </div>
+  {% include "_runopts.html" %}
+</form>
+
+<div class="folders">
+
+  <section class="folder">
+    <h2>Input &nbsp;<code class="path">input/</code></h2>
+    {% if input_files %}
+      <form method="post" action="/input/run">
+        <ul class="filelist">
+          {% for f in input_files %}
+            <li>
+              <input class="pick" type="checkbox" name="name" value="{{ f.name }}"
+                     id="pick-{{ loop.index }}">
+              <label class="fname" for="pick-{{ loop.index }}">{{ f.name }}</label>
+              <span class="fmeta">{{ f.size }} &middot; {{ f.modified }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+        {% include "_runopts.html" %}
+        <div class="folder-actions">
+          <button class="btn btn-primary btn-sm" type="submit">Run selected</button>
+          <button class="btn btn-sm" type="button" data-pick-all>Select all</button>
+        </div>
+      </form>
+
+      <form method="post" action="/input/delete" class="folder-remove"
+            data-confirm="Delete the selected file? This cannot be undone.">
+        <select name="name">
+          {% for f in input_files %}<option value="{{ f.name }}">{{ f.name }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm btn-danger" type="submit">Remove file</button>
+      </form>
+    {% else %}
+      <p class="muted sm">No lead files in <code>input/</code>.</p>
+    {% endif %}
+  </section>
+
+  <section class="folder">
+    <h2>Output &nbsp;<code class="path">output/</code></h2>
+    {% if output_files %}
+      <ul class="filelist">
+        {% for f in output_files %}
+          <li>
+            <a class="fname" href="/output/file/{{ f.name }}">{{ f.name }}</a>
+            <span class="fmeta">{{ f.size }} &middot; {{ f.modified }}</span>
+            <form method="post" action="/output/delete"
+                  data-confirm="Delete output/{{ f.name }}? This cannot be undone.">
+              <input type="hidden" name="name" value="{{ f.name }}">
+              <button class="btn btn-sm btn-danger" type="submit">Remove</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted sm">No reports yet. Run a file to generate them.</p>
+    {% endif %}
+  </section>
+
+</div>
+
+<section class="legend">
+  <h2>How leads are bucketed</h2>
+  <ul>
+    <li><span class="dot dot-ready"></span> <b>Ready</b> — score {{ high }} or above</li>
+    <li><span class="dot dot-review"></span> <b>Review</b> — {{ medium }} to {{ high - 1 }}, or an over-length draft</li>
+    <li><span class="dot dot-skip"></span> <b>Skip</b> — below {{ medium }}</li>
+    <li><span class="dot dot-failed"></span> <b>Failed</b> — homepage unreachable or the model errored</li>
+  </ul>
+  <p class="muted">Thresholds come from <code>config/icp.yaml</code>. Edit that file to move the bar.</p>
+</section>
+
+{% if runs %}
+<section class="recent">
+  <h2>
+    Recent runs
+    <span class="muted sm">— {{ run_count }} kept, {{ uploads_size }} in <code>uploads/</code></span>
+  </h2>
+  <ul class="runlist">
+    {% for run in runs %}
+      <li>
+        <a href="/runs/{{ run.id }}">{{ run.filename }}</a>
+        <span class="muted sm">
+          {%- if run.created_at %}{{ run.created_at[5:16].replace("T", " ") }} &middot; {% endif -%}
+          {{ run.prompt_set_name or run.prompt_set_slug }}
+          {%- if run.status == "queued" %} &middot; queued ({{ run.queue_position }} ahead)
+          {%- elif run.is_running %} &middot; running {{ run.processed }}/{{ run.valid }}
+          {%- elif run.timed_out %} &middot; {{ run.skipped }} skipped on timeout
+          {%- else %} &middot; {{ run.valid }} valid &middot; {{ run.status }}{% endif %}
+        </span>
+        {% if not (run.is_running or run.status == "queued") %}
+          <form method="post" action="/runs/{{ run.id }}/delete"
+                data-confirm="Delete the run for {{ run.filename }}? Its uploaded file and reports go too. This cannot be undone.">
+            <button class="btn btn-sm btn-danger" type="submit">Delete</button>
+          </form>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+
+  <form method="post" action="/runs/cleanup" class="cleanup"
+        data-confirm="Delete every run matching these rules, including their uploaded files and reports? This cannot be undone.">
+    <span class="opt-label">Clean up old runs</span>
+    <label class="cleanup-field">
+      older than
+      <input type="number" name="older_than_days" value="30" min="0" max="3650">
+      days
+    </label>
+    <label class="cleanup-field">
+      keeping the newest
+      <input type="number" name="keep_last" value="0" min="0" max="999">
+    </label>
+    <label class="cleanup-confirm">
+      <input type="checkbox" name="confirm" value="yes"> I'm sure
+    </label>
+    <button class="btn btn-sm btn-danger" type="submit">Delete matching</button>
+    <p class="opt-hint">
+      Leave a field at 0 to ignore it. Running and queued files are never touched.
+      Without the tick you get a preview of what would go.
+    </p>
+  </form>
+</section>
+{% endif %}
+
+{% endblock %}

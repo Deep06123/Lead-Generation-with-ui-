@@ -1,0 +1,10 @@
+{%- macro compact(n) -%}
+  {%- if n >= 1000000 -%}{{ "%.1f"|format(n / 1000000) }}M
+  {%- elif n >= 1000 -%}{{ "%.1f"|format(n / 1000) }}k
+  {%- else -%}{{ n }}{%- endif -%}
+{%- endmacro -%}
+<span class="usage-label">tokens</span>
+<span class="usage-total">{{ compact(input_tokens + output_tokens) }}</span>
+<span class="usage-split" title="{{ "{:,}".format(input_tokens) }} in / {{ "{:,}".format(output_tokens) }} out across {{ calls }} calls to {{ model }}">
+  {{ compact(input_tokens) }} in &middot; {{ compact(output_tokens) }} out
+</span>
