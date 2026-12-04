@@ -1,8 +1,10 @@
+import time
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from src import sitecheck
 from src.extractor import _clean_html_with_beautifulsoup, extract_homepage_text
 from src.models import HomepageContent
 
@@ -68,18 +70,24 @@ class WebsiteClient:
         reraise=True,
     )
     def _fetch_one(self, url: str) -> HomepageContent:
+        started = time.monotonic()
         response = self.client.get(url)
+        # Timed around the request alone. Parsing and extraction are our cost,
+        # not theirs, and counting them would call a fast site slow.
+        elapsed = time.monotonic() - started
         response.raise_for_status()
         content_type = response.headers.get("content-type", "")
         if "html" not in content_type.lower():
             raise ValueError(f"Homepage returned unsupported content type: {content_type}")
+
+        signals = sitecheck.check(response.text, str(response.url), elapsed)
 
         text = extract_homepage_text(response.text)
         if not text:
             text = _clean_html_with_beautifulsoup(response.text)
         if not text:
             raise ValueError("Homepage contained no meaningful text")
-        return HomepageContent(url=str(response.url), text=text)
+        return HomepageContent(url=str(response.url), text=text, signals=signals)
 
     def fetch(self, url: str) -> HomepageContent:
         failures: list[str] = []

@@ -5,7 +5,16 @@ from typing import Any, cast
 
 import pandas as pd
 
-INTERNAL_FIELDS = ("company", "contact_name", "title", "website", "email")
+INTERNAL_FIELDS = (
+    "company",
+    "contact_name",
+    "title",
+    "website",
+    "email",
+    "phone",
+    "listing",
+    "source",
+)
 
 CONTACTS_COLUMN_MAP: dict[str, str] = {
     "Company Name": "company",
@@ -30,18 +39,44 @@ ACCOUNTS_COLUMN_MAP: dict[str, str] = {
 # Job-board scrapes (JobSpy and friends) list one row per posting.
 JOBS_REQUIRED = {"company", "title", "job_url"}
 
-# Domains that host company profile pages rather than company websites.
-# A profile URL is not the company's own site: fetching it gets the job board,
-# and deriving contact@<that host> would invent an address at the job board.
-PROFILE_HOSTS = (
-    "indeed.com",
-    "linkedin.com",
-    "glassdoor.",
-    "ziprecruiter.com",
-    "naukri.com",
-    "monster.",
-    "simplyhired.",
-    "bayt.com",
+# Directory searches (src.directory) list one row per business.
+DIRECTORY_REQUIRED = {"source", "company", "phone"}
+
+# Sites that host company profile pages rather than company websites.
+#
+# A profile URL is not the company's own site. Treating one as a homepage is
+# the worst failure this project has: the pipeline fetches the job board,
+# summarises *the board* as though it were the company, and derives
+# contact@<the board> as the address to write to.
+#
+# Matched by domain label, not by substring, so "seek" catches au.seek.com and
+# seek.com.au without also catching jobseek.com. Every board in src.jobs and
+# every directory in src.sources must appear here — test_profile_hosts.py
+# fails if one is missing.
+PROFILE_BRANDS = frozenset(
+    {
+        # job boards (src.jobs.ALL_BOARDS)
+        "indeed",
+        "linkedin",
+        "ziprecruiter",
+        "glassdoor",
+        "bayt",
+        "naukri",
+        "bdjobs",
+        "hellowork",
+        "seek",
+        "jobstreet",  # SEEK
+        "jobsdb",  # SEEK
+        # business directories (src.sources)
+        "justdial",
+        "indiamart",
+        # other aggregators whose links turn up in these exports
+        "monster",
+        "simplyhired",
+        "shine",
+        "timesjobs",
+        "foundit",
+    }
 )
 
 
@@ -53,12 +88,20 @@ def _detect_format(frame: pd.DataFrame) -> str:
         return "accounts"
     if JOBS_REQUIRED.issubset(frame.columns):
         return "jobs"
+    if DIRECTORY_REQUIRED.issubset(frame.columns):
+        return "directory"
     return "generic"
 
 
 def _is_profile_url(url: str) -> bool:
-    host = url.replace("https://", "").replace("http://", "").split("/")[0].lower()
-    return any(marker in host for marker in PROFILE_HOSTS)
+    """Whether this URL points at a job board or directory rather than a company.
+
+    Compares whole domain labels: "au.seek.com" is SEEK, "jobseek.com" is a
+    company that happens to contain the word.
+    """
+    host = url.replace("https://", "").replace("http://", "").split("/")[0]
+    host = host.split("@")[-1].split(":")[0].lower().strip(".")
+    return any(label in PROFILE_BRANDS for label in host.split("."))
 
 
 def _derive_email_from_website(website: str) -> str:
@@ -297,35 +340,84 @@ def read_table(path: Path) -> pd.DataFrame:
     return frame
 
 
+DESCRIPTION_LIMIT = 1200
+
+
+def _posting_evidence(records: list[dict[str, Any]]) -> str:
+    """What the adverts say about a company, for a prompt to read.
+
+    Needed because a company can be a lead with no website at all — an advert
+    carrying an email address but no company site. Without this the summariser
+    would be handed nothing but the company's name and would have to invent
+    the rest. The advert is also the better evidence either way: it says what
+    they are building right now, which a homepage rarely does.
+
+    Several roles from one company are kept together, because a firm hiring
+    three developers at once is a stronger signal than one hiring a single one.
+    """
+    first = records[0]
+    roles = list(
+        dict.fromkeys(
+            role for r in records if (role := str(r.get("title", "")).strip())
+        )
+    )
+
+    lines = [f"Job advert on {str(first.get('site', '')).strip() or 'a job board'}."]
+    if roles:
+        word = "role" if len(roles) == 1 else "roles"
+        lines.append(f"Advertising {len(roles)} {word}: {', '.join(roles)}")
+    for field, label in (
+        ("location", "Location"),
+        ("job_type", "Employment type"),
+        ("company_industry", "Industry"),
+        ("company_num_employees", "Company size"),
+        ("date_posted", "Posted"),
+    ):
+        if value := str(first.get(field, "")).strip():
+            lines.append(f"{label}: {value}")
+
+    description = str(first.get("description", "")).strip()
+    if description:
+        trimmed = description[:DESCRIPTION_LIMIT]
+        if len(description) > DESCRIPTION_LIMIT:
+            trimmed = trimmed.rsplit(" ", 1)[0] + "..."
+        lines.append(f"\nFrom the advert:\n{trimmed}")
+    return "\n".join(lines)
+
+
 def _load_jobs(frame: pd.DataFrame) -> list[dict[str, Any]]:
     """One lead per hiring company, from a job-board scrape.
 
-    Two rules keep the output honest:
+    Three rules keep the output honest:
     - the website must be the company's own, never the job board's profile page
     - the same company posting several roles becomes one lead, not several
+    - what the adverts said travels with the lead, so a company with no website
+      is still judged on evidence rather than on its name alone
     """
-    normalized: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for record in cast(list[dict[str, Any]], frame.to_dict(orient="records")):
         company = str(record.get("company", "")).strip()
-        if not company:
-            continue
+        if company:
+            grouped.setdefault(company.casefold(), []).append(record)
 
-        key = company.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
+    normalized: list[dict[str, Any]] = []
+    for records in grouped.values():
+        first = records[0]
+        company = str(first.get("company", "")).strip()
 
-        direct = str(record.get("company_url_direct", "")).strip()
-        listed = str(record.get("company_url", "")).strip()
+        direct = str(first.get("company_url_direct", "")).strip()
+        listed = str(first.get("company_url", "")).strip()
         website = direct or ("" if _is_profile_url(listed) else listed)
 
+        # An address printed in any of this company's adverts, not only the first.
         email = ""
-        for candidate in str(record.get("emails", "")).replace(";", ",").split(","):
-            candidate = candidate.strip()
-            if "@" in candidate:
-                email = candidate
+        for record in records:
+            for candidate in str(record.get("emails", "")).replace(";", ",").split(","):
+                candidate = candidate.strip()
+                if "@" in candidate:
+                    email = candidate
+                    break
+            if email:
                 break
 
         normalized.append(
@@ -334,9 +426,64 @@ def _load_jobs(frame: pd.DataFrame) -> list[dict[str, Any]]:
                 # The CSV's `title` is the advertised role, not a person's job
                 # title. Recording it keeps the hiring signal in the prompt.
                 "contact_name": "Hiring Team",
-                "title": str(record.get("title", "")).strip() or "Hiring Manager",
+                "title": str(first.get("title", "")).strip() or "Hiring Manager",
                 "website": website,
                 "email": email or (_derive_email_from_website(website) if website else ""),
+                "listing": _posting_evidence(records),
+                "source": str(first.get("site", "")).strip(),
+            }
+        )
+    return normalized
+
+
+def _load_directory(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """One lead per business, from a directory search.
+
+    Unlike every other format, a row here may legitimately have no website —
+    that is the whole point of the source. What it carries instead is the
+    listing itself, which the summariser reads in the homepage's place, and a
+    phone number to reach them on.
+    """
+    from src.directory import COLUMNS  # local: src.directory imports loader
+
+    normalized: list[dict[str, Any]] = []
+    for record in cast(list[dict[str, Any]], frame.to_dict(orient="records")):
+        company = str(record.get("company", "")).strip()
+        if not company:
+            continue
+
+        website = str(record.get("website", "")).strip()
+        if website and _is_profile_url(website):
+            website = ""  # a directory's own page is not the company's site
+        if website and not website.lower().startswith(("http://", "https://")):
+            website = f"https://{website}"
+
+        # The first line says what this evidence is. summarizer.LISTING_HEADER
+        # is deliberately source-neutral and relies on it.
+        source = str(record.get("source", "")).strip() or "a business directory"
+        facts = "\n".join(
+            [f"Directory listing on {source}."]
+            + [
+                f"{name.replace('_', ' ').capitalize()}: {value}"
+                for name in COLUMNS
+                if name not in ("company", "source")
+                and (value := str(record.get(name, "")).strip())
+            ]
+        )
+        normalized.append(
+            {
+                "company": company,
+                "contact_name": "Owner",
+                "title": str(record.get("category", "")).strip() or "Proprietor",
+                "website": website,
+                # A published address if the source had one (the MCA register
+                # does). Otherwise derived from the website, and never invented
+                # out of nothing: contact@ a business with no domain bounces.
+                "email": str(record.get("email", "")).strip()
+                or (_derive_email_from_website(website) if website else ""),
+                "phone": str(record.get("phone", "")).strip(),
+                "listing": facts,
+                "source": str(record.get("source", "")).strip(),
             }
         )
     return normalized
@@ -374,6 +521,7 @@ class TableInfo:
                 "contacts": "Apollo contacts export",
                 "accounts": "Apollo accounts export",
                 "jobs": "job-board export",
+                "directory": "business directory search",
             }.get(self.fmt, self.fmt)
         pairs = ", ".join(
             f"{field} ← {column}"
@@ -398,6 +546,13 @@ def inspect_table(path: Path, column_map: dict[str, str] | None = None) -> Table
         return TableInfo(fmt, ACCOUNTS_COLUMN_MAP, _load_accounts(frame), columns)
     if fmt == "jobs":
         return TableInfo(fmt, {"company": "company", "title": "title"}, _load_jobs(frame), columns)
+    if fmt == "directory":
+        return TableInfo(
+            fmt,
+            {"company": "company", "website": "website", "phone": "phone"},
+            _load_directory(frame),
+            columns,
+        )
 
     mapping = detect_columns(frame)
     if "company" not in mapping:

@@ -1,0 +1,63 @@
+{# The first rows of a file in input/, and how the pipeline would read it. #}
+<header class="d-head">
+  <div>
+    <h2 class="pv-name">{{ filename }}</h2>
+    {% if not error %}
+      <p class="muted sm">
+        {{ total }} row{{ "" if total == 1 else "s" }} &middot; {{ columns | length }} columns
+      </p>
+    {% endif %}
+  </div>
+  <a class="btn btn-sm" href="/input/file/{{ filename }}" download>Download</a>
+</header>
+
+{% if error %}
+  <p class="banner banner-error sm">{{ error }}</p>
+{% else %}
+
+  {% if problem %}
+    <p class="banner banner-error sm">
+      <strong>This file cannot be run as it stands.</strong> {{ problem }}
+    </p>
+  {% else %}
+    <p class="banner banner-ok sm">
+      Read as <strong>{{ note }}</strong> &mdash;
+      {{ leads }} lead{{ "" if leads == 1 else "s" }} from {{ total }} row{{ "" if total == 1 else "s" }}.
+      {%- if leads < total %}
+        Rows collapse when one company appears more than once.
+      {%- endif %}
+    </p>
+  {% endif %}
+
+  <div class="pv-scroll">
+    <table class="pv-table">
+      <thead>
+        <tr>
+          <th class="pv-num">#</th>
+          {% for column in columns %}<th>{{ column }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr>
+            <td class="pv-num">{{ loop.index }}</td>
+            {% for cell in row %}
+              <td{% if not cell %} class="pv-empty"{% endif %} title="{{ cell }}">
+                {{- cell if cell else "—" -}}
+              </td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <p class="muted sm pv-foot">
+    {% if hidden %}
+      Showing the first {{ rows | length }} rows; {{ hidden }} more in the file.
+    {% else %}
+      The whole file.
+    {% endif %}
+    Long values are cut off &mdash; hover a cell to see it in full.
+  </p>
+{% endif %}

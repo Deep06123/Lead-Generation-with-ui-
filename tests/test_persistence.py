@@ -159,3 +159,59 @@ def test_a_future_state_version_is_ignored(tmp_path: Path) -> None:
 
 def test_no_uploads_folder_is_not_an_error(tmp_path: Path) -> None:
     assert load_states(tmp_path / "nothing-here") == []
+
+
+def _listing(name: str, phone: str) -> Lead:
+    """A Google Maps lead: a phone number, and no website or email at all."""
+    return Lead(company=name, contact_name="Owner", title="Dentist", phone=phone)
+
+
+def test_emailless_leads_each_fill_their_own_row(tmp_path: Path) -> None:
+    """Directory leads share an empty address, so the row index cannot use it.
+
+    Keying on email alone collapsed every listing onto one row: the results all
+    overwrote each other there while the other cards span "working..." for ever,
+    even after the run reported itself finished.
+    """
+    from src.models import ValidationResult
+
+    leads = [
+        _listing("Khanna Dental", "098880 22104"),
+        _listing("Mangat Dental Care", "070879 81503"),
+        _listing("Gurukirpa Dental Care", "095017 27278"),
+    ]
+    run = RunState(id="r", filename="biz.csv", upload_path=tmp_path / "biz.csv")
+    run.seed(ValidationResult(leads=leads, issues=[]), total_rows=3)
+
+    for offset, lead in enumerate(leads):
+        run.record(
+            lead,
+            ProcessedLead(
+                lead=lead,
+                summary=CompanySummary(summary="A clinic."),
+                score=LeadScore(score=70 + offset, priority="High", reason="fit"),
+            ),
+        )
+
+    # Not one row left pending: every result found the row it belongs to.
+    assert "pending" not in [row.bucket for row in run.rows]
+    assert [row.company for row in run.rows] == [lead.company for lead in leads]
+    assert [row.score for row in run.rows] == [70, 71, 72]
+    assert run.processed == 3
+
+
+def test_a_missing_email_or_website_shows_as_blank_not_the_word_none(
+    tmp_path: Path,
+) -> None:
+    from src.models import ValidationResult
+
+    run = RunState(id="r", filename="biz.csv", upload_path=tmp_path / "biz.csv")
+    run.seed(
+        ValidationResult(leads=[_listing("Khanna Dental", "098880 22104")], issues=[]),
+        total_rows=1,
+    )
+
+    row = run.rows[0]
+    assert row.email == ""
+    assert row.website == ""
+    assert row.phone == "098880 22104"

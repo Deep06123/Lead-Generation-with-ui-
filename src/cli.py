@@ -6,7 +6,28 @@ import typer
 from loguru import logger
 from rich.table import Table
 
-from src import terminal
+from src import scraperbin, terminal
+from src.directory import (
+    DirectoryError,
+    DirectorySpec,
+    default_sources,
+    needs_query,
+    parse_sources,
+)
+from src.directory import available as available_sources
+from src.directory import filename_for as directory_filename
+from src.directory import find as find_businesses
+from src.jobs import (
+    ALL_BOARDS,
+    DEFAULT_BOARDS,
+    RECOMMENDED_BOARDS,
+    ScrapeError,
+    ScrapeSpec,
+    filename_for,
+    parse_boards,
+    supported_countries,
+)
+from src.jobs import scrape as scrape_jobs_to_csv
 from src.llm import PROVIDERS, resolve_provider
 from src.loader import load_table
 from src.models import Lead, LeadScore, ProcessedLead, ValidationResult
@@ -18,10 +39,15 @@ from src.reporter import (
     write_scored_csv,
     write_validation_report,
 )
+from src.scraperbin import ScraperBinaryError
 from src.settings import Settings, load_settings
+from src.sources import mapscrape, places
 from src.validator import validate_rows
 
-app = typer.Typer(no_args_is_help=True, help="Process Apollo CSV exports into reviewed leads.")
+app = typer.Typer(
+    no_args_is_help=True,
+    help="Turn lead lists — Apollo exports, or a job-board scrape — into reviewed leads.",
+)
 
 
 def configure() -> Settings:
@@ -234,6 +260,388 @@ def execute_pipeline(csv_path: Path, concurrency: int = DEFAULT_CONCURRENCY,
         typer.echo(f"Generated {succeeded} emails in {output}.")
 
     run_command(csv_path, worker)
+
+
+BOARDS_DEFAULT = ",".join(DEFAULT_BOARDS)
+BoardsOpt = Annotated[
+    str, typer.Option("--boards", "-b", help="Comma list of job boards. See `boards`.")
+]
+LocationOpt = Annotated[str, typer.Option("--location", "-l", help="City, state or country.")]
+
+
+@app.command()
+def scrape(
+    search_term: Annotated[str, typer.Argument(help="Role to search for, e.g. 'react developer'.")],
+    location: LocationOpt = "",
+    boards: BoardsOpt = BOARDS_DEFAULT,
+    results: Annotated[
+        int, typer.Option("--results", "-n", min=1, max=200, help="Postings per board.")
+    ] = 25,
+    hours_old: Annotated[
+        int, typer.Option("--hours-old", min=0, help="Only postings from the last N hours.")
+    ] = 0,
+    country: Annotated[
+        str,
+        typer.Option("--country", help="Indeed/Glassdoor/SEEK only. See `countries`."),
+    ] = "usa",
+    remote: Annotated[bool, typer.Option("--remote", help="Remote roles only.")] = False,
+    job_type: Annotated[
+        str, typer.Option("--job-type", help="fulltime, contract, parttime, internship...")
+    ] = "",
+    distance: Annotated[
+        int, typer.Option("--distance", min=0, max=500, help="Miles from the location.")
+    ] = 50,
+    descriptions: Annotated[
+        bool,
+        typer.Option(
+            "--descriptions/--no-descriptions",
+            help="Fetch each posting's page. Finds real contact emails; slower, blocked more.",
+        ),
+    ] = False,
+    proxy: Annotated[
+        list[str] | None,
+        typer.Option("--proxy", help="Proxy URL to rotate through. Repeat for several."),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Where to write. Default: input/<name>.csv"),
+    ] = None,
+    run: Annotated[
+        bool, typer.Option("--run", help="Score the scrape straight away, as `run` would.")
+    ] = False,
+    concurrency: Concurrency = DEFAULT_CONCURRENCY,
+    prompts: PromptsOpt = "hiring-signal",
+    timeout: TimeoutOpt = DEFAULT_FILE_TIMEOUT_MINUTES,
+) -> None:
+    """Scrape job boards into a lead CSV. Companies that are hiring are hiring for a reason."""
+    settings = configure()
+    try:
+        chosen = parse_boards(boards)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--boards") from None
+    spec = ScrapeSpec(
+        search_term=search_term,
+        location=location,
+        boards=chosen,
+        results_wanted=results,
+        hours_old=hours_old or None,
+        country=country,
+        is_remote=remote,
+        job_type=job_type,
+        distance=distance,
+        fetch_description=descriptions,
+        proxies=tuple(proxy or ()),
+    ).falling_back_to(settings.scrape_proxies)
+
+    terminal.section("1. Scraping job boards")
+    terminal.info(spec.describe())
+    if spec.proxies and not proxy:
+        terminal.info(f"Using the {len(spec.proxies)} proxy/ies from SCRAPE_PROXIES.")
+    if descriptions:
+        terminal.info("Fetching descriptions — one extra request per posting.")
+
+    destination = output or settings.resolve(Path("input")) / filename_for(spec)
+    try:
+        result = scrape_jobs_to_csv(spec, destination)
+    except ScrapeError as exc:
+        terminal.error(str(exc))
+        if "no board answered" in str(exc):
+            terminal.info("Boards block datacentre IPs. Try --proxy, or fewer boards.")
+        raise typer.Exit(code=1) from exc
+
+    for line in result.problems():
+        terminal.warning(line)
+    if result.postings == 0:
+        terminal.warning("No postings matched. Widen the search, or drop --hours-old.")
+        typer.echo(f"Wrote 0 postings to {destination}.")
+        return
+
+    terminal.success(f"{result.summary()} -> {destination}")
+    typer.echo(f"Wrote {result.postings} postings to {destination}.")
+
+    if run:
+        execute_pipeline(destination, concurrency, prompts, timeout)
+    else:
+        terminal.info(f"Score them with: lead-pipeline run {destination} --prompts {prompts}")
+
+
+@app.command()
+def find(
+    query: Annotated[
+        str, typer.Argument(help="What to search for, e.g. 'dentists'. Optional for `mca`.")
+    ] = "",
+    location: LocationOpt = "",
+    sources: Annotated[
+        str,
+        typer.Option(
+            "--sources",
+            "-s",
+            help=(
+                "Comma list of directories. See `sources`. Default: Google Maps "
+                "through the Places API if GOOGLE_MAPS_API_KEY is set, through "
+                "the local scraper if not."
+            ),
+        ),
+        # Left empty rather than resolved here: a Typer default is evaluated
+        # at import, before `.env` has been read, so it cannot see the key.
+    ] = "",
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", min=1, max=500, help="Businesses to keep.")
+    ] = 60,
+    country: Annotated[str, typer.Option("--country", help="Two-letter region code.")] = "in",
+    without_website: Annotated[
+        bool,
+        typer.Option(
+            "--without-website",
+            help="Keep only businesses with no website — the strongest web-dev lead.",
+        ),
+    ] = False,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", "-f", help="Register file for `mca`. Default: newest in input/."),
+    ] = None,
+    since_days: Annotated[
+        int,
+        typer.Option("--since-days", min=0, help="`mca`: ignore older registrations. 0 = any."),
+    ] = 180,
+    proxy: Annotated[
+        list[str] | None, typer.Option("--proxy", help="Proxy URL. Repeat for several.")
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Where to write. Default: input/<name>.csv"),
+    ] = None,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Skip the cost confirmation.")
+    ] = False,
+    run: Annotated[bool, typer.Option("--run", help="Score the results straight away.")] = False,
+    concurrency: Concurrency = DEFAULT_CONCURRENCY,
+    prompts: PromptsOpt = "default",
+    timeout: TimeoutOpt = DEFAULT_FILE_TIMEOUT_MINUTES,
+) -> None:
+    """Find local businesses in directories. A business with no website is a lead."""
+    settings = configure()
+    try:
+        chosen = parse_sources(sources)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--sources") from None
+    if not query.strip() and (demanding := needs_query(chosen)):
+        raise typer.BadParameter(
+            f"{', '.join(demanding)} cannot search without one", param_hint="QUERY"
+        )
+
+    spec = DirectorySpec(
+        query=query,
+        location=location,
+        sources=chosen,
+        limit=limit,
+        country=country,
+        without_website=without_website,
+        path=str(file) if file else "",
+        folder=str(settings.resolve(Path("input"))),
+        since_days=since_days or None,
+        proxies=tuple(proxy or ()) or tuple(settings.scrape_proxies),
+    )
+
+    terminal.section("1. Searching directories")
+    terminal.info(spec.describe())
+    if "google_maps" in chosen:
+        if not places.api_key():
+            terminal.warning(
+                f"{places.API_KEY_ENV} is not set — Google Maps will be skipped. "
+                "Add it to .env to use the best source."
+            )
+        else:
+            requests = places.estimate_requests(limit)
+            terminal.info(
+                f"Google Maps: about {requests} billable request(s), "
+                f"~${places.estimate_cost(limit):.2f} "
+                f"(first 1,000 requests a month are free)."
+            )
+            if not yes and not typer.confirm("Run the search?", default=True):
+                raise typer.Exit(code=0)
+    if "google_maps_scrape" in chosen:
+        # Free, so there is nothing to confirm — but it drives a browser,
+        # and a silent two-minute wait reads as a hang.
+        if not scraperbin.installed():
+            terminal.warning(
+                "The Google Maps scraper is not installed — that source will "
+                "fail. Fetch it with `lead-pipeline scraper install`."
+            )
+        else:
+            seconds = mapscrape.estimate_seconds(spec)
+            terminal.info(
+                f"Google Maps (scraped): free, up to about "
+                f"{seconds // 60}m{seconds % 60:02d}s"
+                + (", collecting emails" if mapscrape.wants_email(spec) else "")
+                + "."
+            )
+
+    destination = output or settings.resolve(Path("input")) / directory_filename(spec)
+    try:
+        result = find_businesses(spec, destination)
+    except DirectoryError as exc:
+        terminal.error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    for line in result.problems():
+        terminal.warning(line)
+    if not result.found:
+        terminal.warning("Nothing matched. Widen the search, or drop --without-website.")
+        typer.echo(f"Wrote 0 businesses to {destination}.")
+        return
+
+    terminal.success(f"{result.summary()} -> {destination}")
+    typer.echo(f"Wrote {result.found} businesses to {destination}.")
+
+    if run:
+        execute_pipeline(destination, concurrency, prompts, timeout)
+    else:
+        terminal.info(f"Score them with: lead-pipeline run {destination} --prompts {prompts}")
+
+
+@app.command(name="sources")
+def sources_command() -> None:
+    """List the directories `find --sources` accepts."""
+    table = Table(title="Directory sources", box=None, pad_edge=False)
+    table.add_column("")
+    table.add_column("Name", style="bold")
+    table.add_column("About")
+    chosen_by_default = default_sources()
+    for name, about in available_sources():
+        mark = "[green]*[/green]" if name in chosen_by_default else " "
+        table.add_row(mark, name, about)
+    terminal.print_table(table)
+    terminal.info("[green]*[/green] = used when --sources is not given")
+    if places.api_key():
+        terminal.success(f"{places.API_KEY_ENV} is set.")
+    else:
+        terminal.warning(f"{places.API_KEY_ENV} is not set — google_maps cannot run.")
+    if scraperbin.installed():
+        terminal.success(f"Scraper binary {scraperbin.describe()}.")
+    else:
+        terminal.warning(
+            f"Scraper binary {scraperbin.describe()} — google_maps_scrape cannot "
+            "run. Fetch it with `lead-pipeline scraper install`."
+        )
+    terminal.info("Example: lead-pipeline find dentists -l Mohali --without-website")
+
+
+scraper_app = typer.Typer(
+    no_args_is_help=True,
+    help="The bundled Google Maps scraper binary, used by `find -s google_maps_scrape`.",
+)
+app.add_typer(scraper_app, name="scraper")
+
+
+@scraper_app.command(name="status")
+def scraper_status() -> None:
+    """Say whether the scraper binary is installed, and where."""
+    configure()
+    terminal.section("Google Maps scraper")
+    if scraperbin.installed():
+        target = scraperbin.path()
+        size = target.stat().st_size / 1e6
+        terminal.success(f"v{scraperbin.VERSION} installed — {target} ({size:.0f} MB)")
+    else:
+        terminal.warning(f"Not installed — would go to {scraperbin.path()}")
+        terminal.info("Fetch it with: lead-pipeline scraper install")
+
+
+@scraper_app.command(name="install")
+def scraper_install(
+    force: Annotated[
+        bool, typer.Option("--force", help="Fetch again even if it is already there.")
+    ] = False,
+) -> None:
+    """Download the pinned scraper binary into vendor/ and verify it."""
+    configure()
+    terminal.section("Installing the Google Maps scraper")
+    if scraperbin.installed() and not force:
+        terminal.success(f"Already installed at {scraperbin.path()}. --force to refetch.")
+        return
+
+    terminal.info(
+        f"{scraperbin.asset_name()} from github.com/{scraperbin.REPO}, "
+        "checked against its published SHA-256."
+    )
+    progress = terminal.make_progress(100, "Downloading")
+    with progress:
+        task_id = progress.add_task("Downloading the scraper", total=100)
+
+        def on_progress(done: int, total: int) -> None:
+            progress.update(task_id, completed=int(done * 100 / total) if total else 0)
+
+        try:
+            target = scraperbin.install(on_progress=on_progress)
+        except ScraperBinaryError as exc:
+            terminal.error(str(exc))
+            raise typer.Exit(code=1) from exc
+
+    terminal.success(f"Installed {target}")
+    terminal.info(
+        "The first search also downloads a browser (~400 MB, once) into "
+        "~/.cache/ms-playwright. The scraper does that itself."
+    )
+
+
+@scraper_app.command(name="remove")
+def scraper_remove() -> None:
+    """Delete the downloaded scraper binary."""
+    configure()
+    try:
+        if scraperbin.remove():
+            terminal.success("Removed the scraper binary.")
+        else:
+            terminal.info("Nothing to remove.")
+    except ScraperBinaryError as exc:
+        terminal.error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@app.command(name="countries")
+def countries_command() -> None:
+    """List the countries `scrape --country` accepts."""
+    names = supported_countries()
+    terminal.section("Countries JobSpy accepts")
+    terminal.print_columns(names)
+    terminal.info(f"{len(names)} names, aliases included.")
+    terminal.warning(
+        "This only reaches indeed, glassdoor and seek — but an unsupported value "
+        "fails the whole scrape, so leave it at the default for other boards."
+    )
+    terminal.info("Regional boards set their own region: bdjobs is Bangladesh, "
+                  "hellowork is France, bayt is the Middle East, naukri is India.")
+
+
+@app.command()
+def boards() -> None:
+    """List the job boards `scrape --boards` accepts."""
+    table = Table(title="Job boards", box=None, pad_edge=False)
+    table.add_column("")
+    table.add_column("Name", style="bold")
+    table.add_column("Notes")
+    # Measured live on 30 Nov 2026, 8 postings per board.
+    notes = {
+        "indeed": "[green]best[/green] — the only board with descriptions in the search",
+        "glassdoor": "[green]works[/green] — set --country",
+        "seek": "[green]works[/green] with --descriptions; SEEK, JobStreet, Jobsdb",
+        "bdjobs": "[green]works[/green] with --descriptions; Bangladesh",
+        "linkedin": "works, but rate-limits hard — use a proxy",
+        "naukri": "[yellow]no leads[/yellow] — profile pages only, no address published",
+        "bayt": "[yellow]no leads[/yellow] — profile pages only, no address published",
+        "hellowork": "[yellow]no leads[/yellow] — profile pages only, no address published",
+        "zip_recruiter": "[red]failing[/red] — responds 307",
+        "google": "[red]failing[/red] — returns no job data",
+    }
+    for name in ALL_BOARDS:
+        mark = "[green]*[/green]" if name in DEFAULT_BOARDS else " "
+        table.add_row(mark, name, notes.get(name, ""))
+    terminal.print_table(table)
+    terminal.info(f"[green]*[/green] = asked when --boards is not given ({BOARDS_DEFAULT})")
+    best = ",".join(RECOMMENDED_BOARDS[:3])
+    terminal.success(f"Measured best combination: -b {best} --descriptions")
+    terminal.info("Example: lead-pipeline scrape 'react developer' -l Chicago -b indeed,linkedin")
 
 
 @app.command()

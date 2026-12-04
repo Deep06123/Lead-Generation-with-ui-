@@ -10,6 +10,7 @@ import json
 import shutil
 import threading
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -37,6 +38,8 @@ class LeadRow:
     website: str
     contact_name: str
     title: str
+    # Often the only way to reach a directory lead, which has no address.
+    phone: str = ""
     index: int = 0
     score: int | None = None
     priority: str | None = None
@@ -65,8 +68,14 @@ class RunState:
     filename: str
     upload_path: Path
     created_at: str = ""
-    status: str = "queued"  # queued | validating | processing | complete | error
+    status: str = "queued"  # queued | scraping | validating | processing | complete | error
     source_note: str = ""
+    # Set when the run's file comes from a job-board scrape rather than an
+    # upload. Shown on the run page so a list's provenance is never guesswork.
+    scrape_note: str = ""
+    # Which kind of fetch is running: "jobs" for job boards, "directory" for a
+    # business search. Only drives the wording of the progress line.
+    scrape_kind: str = "jobs"
     prompt_set_slug: str = "default"
     prompt_set_name: str = ""
     timeout_minutes: int = 30
@@ -83,6 +92,12 @@ class RunState:
     high_threshold: int = 75
     medium_threshold: int = 50
     error: str = ""
+    # Why rows were dropped, commonest first: [(reason, count), ...]. Without
+    # this the dashboard says "43 invalid" and you must open validation.csv to
+    # learn that no row carried a website.
+    skipped_reasons: list[tuple[str, int]] = field(default_factory=list)
+    # One line per source that failed or changed the search, for the run page.
+    source_problems: list[str] = field(default_factory=list)
     rows: list[LeadRow] = field(default_factory=list)
     # Parallel to `rows`, so a lead's detail panel and its ProcessedLead always
     # agree on index — edits made in the UI have to reach the written reports.
@@ -123,12 +138,23 @@ class RunState:
         return min(100, round(self.processed / self.valid * 100))
 
     @property
+    def is_waiting(self) -> bool:
+        """Busy, but with no count to show progress against yet.
+
+        Scraping has no total until the fetch returns, so `percent` is stuck at
+        0 and a plain bar looks like a stalled run. The UI animates instead.
+        """
+        if self.status in {"queued", "scraping", "validating"}:
+            return True
+        return self.status == "processing" and not self.valid
+
+    @property
     def is_done(self) -> bool:
         return self.status in {"complete", "error"}
 
     @property
     def is_running(self) -> bool:
-        return self.status in {"validating", "processing"}
+        return self.status in {"scraping", "validating", "processing"}
 
     @property
     def total_tokens(self) -> int:
@@ -142,14 +168,20 @@ class RunState:
             self.valid = len(validation.leads)
             self.invalid = len(validation.issues)
             self.duplicates = validation.duplicates_removed
+            self.skipped_reasons = Counter(
+                issue.reason for issue in validation.issues
+            ).most_common()
             self.rows = [_blank_row(lead, i) for i, lead in enumerate(validation.leads)]
             self.slots = [None] * len(validation.leads)
-            self._index = {str(lead.email): i for i, lead in enumerate(validation.leads)}
+            self._index = {
+                _lead_key(lead.company, lead.email): i
+                for i, lead in enumerate(validation.leads)
+            }
             self.status = "processing"
 
     def record(self, lead: Lead, item: ProcessedLead) -> None:
         with self._lock:
-            position = self._index.get(str(lead.email))
+            position = self._index.get(_lead_key(lead.company, lead.email))
             if position is None:
                 return
             self.rows[position] = _row_from(
@@ -173,6 +205,8 @@ class RunState:
                 "filename": self.filename,
                 "created_at": self.created_at,
                 "source_note": self.source_note,
+                "scrape_note": self.scrape_note,
+                "scrape_kind": self.scrape_kind,
                 "status": self.status,
                 "prompt_set_slug": self.prompt_set_slug,
                 "prompt_set_name": self.prompt_set_name,
@@ -189,6 +223,8 @@ class RunState:
                 "high_threshold": self.high_threshold,
                 "medium_threshold": self.medium_threshold,
                 "error": self.error,
+                "skipped_reasons": [list(pair) for pair in self.skipped_reasons],
+                "source_problems": list(self.source_problems),
                 "rows": [asdict(row) for row in self.rows],
                 "slots": [
                     None if item is None else item.model_dump(mode="json")
@@ -204,6 +240,8 @@ class RunState:
             upload_path=upload_path,
             created_at=str(data.get("created_at", "")),
             source_note=str(data.get("source_note", "")),
+            scrape_note=str(data.get("scrape_note", "")),
+            scrape_kind=str(data.get("scrape_kind", "jobs")),
             prompt_set_slug=str(data.get("prompt_set_slug", "default")),
             prompt_set_name=str(data.get("prompt_set_name", "")),
             timeout_minutes=int(data.get("timeout_minutes", 30)),
@@ -220,15 +258,19 @@ class RunState:
             medium_threshold=int(data.get("medium_threshold", 50)),
             error=str(data.get("error", "")),
         )
+        run.source_problems = [str(line) for line in data.get("source_problems", [])]
+        run.skipped_reasons = [
+            (str(reason), int(count)) for reason, count in data.get("skipped_reasons", [])
+        ]
         run.rows = [LeadRow(**row) for row in data.get("rows", [])]
         run.slots = [
             None if item is None else ProcessedLead.model_validate(item)
             for item in data.get("slots", [])
         ]
-        run._index = {row.email: i for i, row in enumerate(run.rows)}
+        run._index = {_lead_key(row.company, row.email): i for i, row in enumerate(run.rows)}
 
         status = str(data.get("status", "complete"))
-        if status in {"queued", "validating", "processing"}:
+        if status in {"queued", "scraping", "validating", "processing"}:
             # The server died mid-run. Nothing is processing now, so saying
             # "running" would be a lie the UI never recovers from.
             run.status = "error"
@@ -272,18 +314,35 @@ class RunState:
             return row
 
 
+def _text(value: object) -> str:
+    """An absent optional renders as "" rather than the string "None"."""
+    return str(value) if value else ""
+
+
+def _lead_key(company: str, email: object) -> str:
+    """Identify one lead within a run, for matching a result to its row.
+
+    The address alone will not do: directory listings usually carry no email,
+    so every one of them would key on "" and the results would all land in a
+    single row while the rest span for ever. Validation already guarantees
+    company names are unique within a run.
+    """
+    return f"{company.casefold()}\x00{_text(email)}"
+
+
 def _is_synthesized(lead: Lead) -> bool:
     """True when loader._derive_email_from_website() invented this address."""
-    return str(lead.email).lower().startswith(SYNTHESIZED_PREFIX)
+    return _text(lead.email).lower().startswith(SYNTHESIZED_PREFIX)
 
 
 def _blank_row(lead: Lead, index: int = 0) -> LeadRow:
     return LeadRow(
         company=lead.company,
-        email=str(lead.email),
-        website=str(lead.website),
+        email=_text(lead.email),
+        website=_text(lead.website),
         contact_name=lead.contact_name,
         title=lead.title,
+        phone=lead.phone,
         index=index,
         unverified_email=_is_synthesized(lead),
     )

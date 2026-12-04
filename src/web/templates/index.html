@@ -4,8 +4,9 @@
 <section class="hero">
   <h1>Score a lead list</h1>
   <p class="lede">
-    Drop in an Apollo export as CSV or Excel. Each company's homepage is read, scored
-    against <code>config/icp.yaml</code>, and turned into a draft email you can copy by hand.
+    Drop in an Apollo export, or scrape job boards for companies that are hiring. Each
+    company's homepage is read, scored against its prompt set's ICP, and turned into a
+    draft email you can copy by hand.
   </p>
   <p class="muted sm">Model: <code>{{ llm }}</code></p>
 </section>
@@ -37,6 +38,260 @@
   {% include "_runopts.html" %}
 </form>
 
+<section class="scrape">
+  <details{% if error and "board" in error %} open{% endif %}>
+    <summary>
+      <span class="scrape-title">Or scrape job boards</span>
+      <span class="muted sm">a company advertising a role it can't fill is a lead</span>
+    </summary>
+
+    <form method="post" action="/scrape">
+      <div class="runopts">
+        <label class="opt">
+          <span class="opt-label">Role to search for</span>
+          <input type="text" name="search_term" placeholder="react developer" required>
+          <span class="opt-hint">The job title, as a board would list it.</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Location</span>
+          <input type="text" name="location" placeholder="Chicago, IL">
+          <span class="opt-hint">City, state or country. Leave blank for anywhere.</span>
+        </label>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">Country</span>
+          <input type="text" name="country" value="usa">
+          <span class="opt-hint">Indeed, Glassdoor, SEEK</span>
+        </label>
+      </div>
+
+      <div class="runopts">
+        <fieldset class="opt boardpick">
+          <span class="opt-label">Boards</span>
+          <div class="boardlist">
+            {% for b in all_boards %}
+              <label class="boardbox">
+                <input type="checkbox" name="boards" value="{{ b }}"
+                       {% if b in default_boards %}checked{% endif %}>
+                {{ b.replace("_", " ") }}
+              </label>
+            {% endfor %}
+          </div>
+          <span class="opt-hint">Each board is asked for the full count below.</span>
+        </fieldset>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">Per board</span>
+          <input type="number" name="results_wanted" value="25" min="1" max="200">
+          <span class="opt-hint">postings</span>
+        </label>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">Posted within</span>
+          <input type="number" name="hours_old" value="168" min="0" max="8760">
+          <span class="opt-hint">hours &mdash; 0 for any age</span>
+        </label>
+      </div>
+
+      <div class="runopts">
+        <label class="opt opt-narrow">
+          <span class="opt-label">Job type</span>
+          <select name="job_type">
+            <option value="">any</option>
+            {% for t in ("fulltime", "contract", "parttime", "temporary", "internship") %}
+              <option value="{{ t }}">{{ t }}</option>
+            {% endfor %}
+          </select>
+          <span class="opt-hint">contract suits delivery work</span>
+        </label>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">Distance</span>
+          <input type="number" name="distance" value="50" min="0" max="500">
+          <span class="opt-hint">miles from the location</span>
+        </label>
+
+        <div class="opt scrape-flags">
+          <label class="flag">
+            <input type="checkbox" name="is_remote" value="1"> Remote roles only
+          </label>
+          <label class="flag">
+            <input type="checkbox" name="fetch_description" value="1">
+            Read each posting
+          </label>
+          <span class="opt-hint">
+            Reading postings finds real contact addresses instead of guessing
+            <code>contact@domain</code>. One extra request per posting, and boards block
+            it more often.
+          </span>
+        </div>
+      </div>
+
+      <div class="runopts">
+        <label class="opt opt-wide">
+          <span class="opt-label">Proxies <span class="muted">— optional</span></span>
+          <textarea name="proxies" rows="2" spellcheck="false" autocomplete="off"
+                    placeholder="{% if configured_proxies %}Leave blank to use the {{ configured_proxies }} from SCRAPE_PROXIES{% else %}http://user:pass@host:port&#10;one per line, or comma-separated{% endif %}"></textarea>
+          <span class="opt-hint">
+            Rotated one request at a time. Boards block datacentre IPs hard, so without
+            these a big scrape usually returns a 429.
+            {% if configured_proxies %}
+              <strong>{{ configured_proxies }} configured</strong> in <code>SCRAPE_PROXIES</code>;
+              anything typed here is used instead, for this run only.
+            {% else %}
+              Set <code>SCRAPE_PROXIES</code> in <code>.env</code> to stop retyping them.
+            {% endif %}
+            Either way they are never saved to disk.
+          </span>
+        </label>
+      </div>
+
+      {% with selected = "hiring-signal" %}{% include "_runopts.html" %}{% endwith %}
+
+      <div class="folder-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Scrape and score</button>
+      </div>
+      <p class="opt-hint">
+        The scrape is saved to <code>input/</code> as well, so you can re-score it later
+        against a different prompt set without fetching it again. Several postings by one
+        company become one lead.
+      </p>
+    </form>
+  </details>
+</section>
+
+<section class="scrape">
+  <details{% if error and "GOOGLE_MAPS" in error %} open{% endif %}>
+    <summary>
+      <span class="scrape-title">Or find local businesses</span>
+      <span class="muted sm">a business with no website is a web-development lead</span>
+    </summary>
+
+    <form method="post" action="/find">
+      <div class="runopts">
+        <label class="opt">
+          <span class="opt-label">Kind of business</span>
+          <input type="text" name="query" placeholder="dentists" required>
+          <span class="opt-hint">As you'd type it into Maps.</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Town or area</span>
+          <input type="text" name="location" placeholder="Mohali">
+          <span class="opt-hint">The tighter the better.</span>
+        </label>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">Country</span>
+          <input type="text" name="country" value="in" maxlength="2">
+          <span class="opt-hint">two-letter code</span>
+        </label>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">How many</span>
+          <input type="number" name="limit" value="60" min="1" max="500">
+          <span class="opt-hint">businesses</span>
+        </label>
+      </div>
+
+      <div class="runopts">
+        <fieldset class="opt boardpick">
+          <span class="opt-label">Directories</span>
+          <div class="boardlist">
+            {% for name, about in directory_sources %}
+              <label class="boardbox" title="{{ about }}">
+                <input type="checkbox" name="sources" value="{{ name }}"
+                       {% if name == default_maps_source %}checked{% endif %}>
+                {{ name.replace("_", " ") }}
+              </label>
+            {% endfor %}
+          </div>
+          <span class="opt-hint">
+            {% if has_maps_key %}
+              <strong>google maps</strong> is the official Places API — reliable, and
+              billed per search. <strong>google maps scrape</strong> finds the same
+              businesses for free and can collect email addresses, but is against
+              Google's terms. Picking both just scrapes what you already paid for.
+            {% else %}
+              <strong>google maps scrape</strong> is ticked because
+              <strong class="warn">GOOGLE_MAPS_API_KEY is not set</strong>. It finds the
+              businesses for free and can collect email addresses, but it is against
+              Google's terms. Add a key to <code>.env</code> for the official Places API
+              instead — that is the one to point a client at.
+            {% endif %}
+            The other two scrape HTML and fail often.
+          </span>
+
+          <div id="scraper-setup" class="scraper-setup">
+            {% include "_scraper.html" %}
+          </div>
+        </fieldset>
+
+        <div class="opt scrape-flags">
+          <label class="flag">
+            <input type="checkbox" name="without_website" value="1" checked>
+            Only businesses with no website
+          </label>
+          <span class="opt-hint">
+            The strongest signal there is: they are open, they are busy, and they have
+            nothing to send a customer to. Untick to pitch rebuilds instead.
+          </span>
+        </div>
+      </div>
+
+      <div class="runopts">
+        <label class="opt">
+          <span class="opt-label">MCA register file <span class="muted">— for the mca source</span></span>
+          <select name="register_file" {% if not register_files %}disabled{% endif %}>
+            <option value="">newest found in input/</option>
+            {% for f in register_files %}
+              <option value="{{ f.name }}">{{ f.name }} — {{ f.size }}</option>
+            {% endfor %}
+          </select>
+          <span class="opt-hint">
+            {% if register_files %}
+              {{ register_files | length }} register file(s) in <code>input/</code>.
+            {% else %}
+              None found. Download the monthly list of newly registered companies from
+              <code>mca.gov.in</code> (Master Data) or <code>data.gov.in</code>
+              ("Company Master Data") and drop it in <code>input/</code>.
+            {% endif %}
+          </span>
+        </label>
+
+        <label class="opt opt-narrow">
+          <span class="opt-label">Registered within</span>
+          <input type="number" name="since_days" value="180" min="0" max="3650">
+          <span class="opt-hint">days &mdash; 0 for any</span>
+        </label>
+      </div>
+
+      <div class="runopts">
+        <label class="opt opt-wide">
+          <span class="opt-label">Proxies <span class="muted">— optional</span></span>
+          <textarea name="proxies" rows="2" spellcheck="false" autocomplete="off"
+                    placeholder="{% if configured_proxies %}Leave blank to use the {{ configured_proxies }} from SCRAPE_PROXIES{% else %}only needed for IndiaMART and JustDial{% endif %}"></textarea>
+          <span class="opt-hint">
+            Google Maps goes through its API and never needs one. Never saved to disk.
+          </span>
+        </label>
+      </div>
+
+      {% with selected = "web-development" %}{% include "_runopts.html" %}{% endwith %}
+
+      <div class="folder-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Find and score</button>
+      </div>
+      <p class="opt-hint">
+        Businesses found twice are merged on their phone number. Those with no website
+        are scored from their listing — category, rating, review count — since there is
+        no homepage to read, and reached by phone rather than email.
+      </p>
+    </form>
+  </details>
+</section>
+
 <div class="folders">
 
   <section class="folder">
@@ -50,6 +305,10 @@
                      id="pick-{{ loop.index }}">
               <label class="fname" for="pick-{{ loop.index }}">{{ f.name }}</label>
               <span class="fmeta">{{ f.size }} &middot; {{ f.modified }}</span>
+              <button class="btn btn-sm" type="button" data-open="/input/preview/{{ f.name }}"
+                      title="Preview {{ f.name }}">Preview</button>
+              <a class="btn btn-sm" href="/input/file/{{ f.name }}" download
+                 title="Download {{ f.name }}">Download</a>
             </li>
           {% endfor %}
         </ul>

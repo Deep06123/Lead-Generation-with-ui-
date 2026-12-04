@@ -1,0 +1,24 @@
+{# The Google Maps scraper binary: install it, or say it is ready.
+   Swapped in place by app.js while a download runs. #}
+{% if scraper_error %}
+  <p class="scraper-line warn">Could not install the scraper: {{ scraper_error }}</p>
+  <form method="post" action="/scraper/install">
+    <button class="btn btn-sm" type="submit">Try again</button>
+  </form>
+{% elif scraper_running %}
+  <div class="scraper-line" data-scraper-poll="/scraper/card">
+    <progress class="scraper-bar" max="100" value="{{ scraper_percent }}"></progress>
+    <span class="muted">Downloading the scraper — {{ scraper_percent }}%</span>
+  </div>
+{% elif scraper_installed %}
+  <p class="scraper-line muted">Scraper ready — v{{ scraper_version }}, in <code>vendor/</code>.</p>
+{% else %}
+  <form class="scraper-line" method="post" action="/scraper/install">
+    <button class="btn btn-sm" type="submit">Install the scraper</button>
+    <span class="opt-hint">
+      One-off 74 MB download into <code>vendor/</code>, verified against its
+      published checksum. No key, no account, nothing else to run. The first
+      search then fetches a browser (~400 MB, once).
+    </span>
+  </form>
+{% endif %}

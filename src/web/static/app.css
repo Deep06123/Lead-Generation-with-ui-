@@ -193,6 +193,7 @@ a.fname:hover { text-decoration: underline; }
 .downloads { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .status-line { font-size: 14px; margin-bottom: 10px; }
+.status-line .spinner { margin-right: 7px; vertical-align: baseline; }
 
 .progress {
   height: 4px;
@@ -202,6 +203,22 @@ a.fname:hover { text-decoration: underline; }
   margin-bottom: 20px;
 }
 .bar { height: 100%; background: var(--accent); transition: width .4s ease; }
+
+/* A scrape has no total to count against, so the bar paces instead of
+   filling — a 0%-wide bar reads as a run that died. */
+.bar-waiting {
+  width: 35%;
+  animation: slide 1.4s ease-in-out infinite;
+}
+@keyframes slide {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(285%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-waiting { animation-duration: 3s; }
+  .spinner { animation-duration: 2s; }
+}
 
 /* cards ------------------------------------------------------------- */
 
@@ -418,7 +435,7 @@ a.fname:hover { text-decoration: underline; }
 .opt-label { font-size: 12.5px; color: var(--muted); }
 .opt-hint { font-size: 11.5px; color: var(--muted); }
 .opt-hint a { color: var(--accent); }
-.opt select, .opt input {
+.opt select, .opt input, .opt textarea {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -427,7 +444,7 @@ a.fname:hover { text-decoration: underline; }
   font: inherit;
   font-size: 13.5px;
 }
-.opt select:focus, .opt input:focus {
+.opt select:focus, .opt input:focus, .opt textarea:focus {
   outline: none; border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
@@ -574,3 +591,246 @@ label.fname { cursor: pointer; }
 }
 .cleanup input[type="checkbox"] { accent-color: var(--failed); width: 15px; height: 15px; }
 .cleanup .opt-hint { flex-basis: 100%; margin: 0; }
+
+/* job-board scrape ---------------------------------------------------- */
+
+.warn { color: var(--review); }
+
+.scrape {
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.scrape summary {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  padding: 14px 18px; cursor: pointer; list-style: none;
+}
+.scrape summary::-webkit-details-marker { display: none; }
+.scrape summary::before {
+  content: "+"; color: var(--muted); font-weight: 600; width: 12px;
+}
+.scrape details[open] summary::before { content: "\2212"; }
+.scrape summary:hover .scrape-title { color: var(--accent); }
+.scrape-title { font-weight: 600; }
+.scrape form { padding: 0 18px 18px; border-top: 1px solid var(--line); }
+.scrape .runopts:first-of-type { margin-top: 16px; }
+.scrape .opt-hint code { font-size: 11px; }
+
+.boardpick { border: none; padding: 0; margin: 0; min-width: 0; flex: 2 1 340px; }
+.boardlist { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 4px 0 2px; }
+.boardbox {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 13px; cursor: pointer; text-transform: capitalize;
+}
+.boardbox input { accent-color: var(--accent); width: 14px; height: 14px; }
+
+.scrape-flags { gap: 7px; justify-content: center; }
+.flag { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.flag input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+.opt-wide { flex: 1 1 100%; }
+.opt textarea { resize: vertical; min-height: 44px; line-height: 1.5; }
+.opt textarea::placeholder { color: var(--muted); opacity: .75; }
+
+/* file preview -------------------------------------------------------- */
+
+/* A lead table is wide. Where :has() is unsupported the table still scrolls
+   inside .pv-scroll, so this only ever buys extra room. */
+.modal:has(.pv-scroll) { width: min(1100px, calc(100vw - 32px)); }
+
+.pv-name {
+  margin: 0;
+  font-size: 16px;
+  word-break: break-all;
+  padding-right: 8px;
+}
+.pv-scroll {
+  overflow: auto;
+  max-height: min(52vh, 460px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-top: 14px;
+}
+.pv-table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  width: 100%;
+}
+.pv-table th, .pv-table td {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+.pv-table tbody tr:last-child td { border-bottom: none; }
+.pv-table tbody tr:hover td { background: color-mix(in srgb, var(--line) 28%, transparent); }
+.pv-num {
+  color: var(--muted);
+  text-align: right;
+  width: 1%;
+  font-variant-numeric: tabular-nums;
+}
+.pv-empty { color: var(--muted); }
+.pv-foot { margin: 10px 0 0; }
+
+/* why rows were skipped ------------------------------------------------ */
+
+.skips {
+  margin: 16px 0 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--review);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.skips-all { border-left-color: var(--failed); }
+.skips-head { margin: 0 0 8px; }
+.skips ul { list-style: none; padding: 0; margin: 0 0 10px; display: grid; gap: 4px; }
+.skips li { color: var(--muted); }
+.skips li b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.skips-hint { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.skips-hint + .skips-hint { margin-top: 6px; }
+.skips-hint a { color: var(--accent); }
+.skips-hint code { font-size: 11.5px; }
+
+/* one line per source that had trouble, rather than a paragraph of them */
+.problems { list-style: none; padding: 0; margin: 0; display: grid; gap: 7px; }
+.problems li {
+  color: var(--muted);
+  line-height: 1.5;
+  padding-left: 14px;
+  border-left: 2px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+/* Scraper binary setup, under the Directories checkboxes. */
+.scraper-setup { margin-top: 8px; }
+.scraper-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+.scraper-line .opt-hint { flex: 1 1 240px; }
+.scraper-bar { flex: 0 0 140px; height: 6px; }
+
+/* saving a lead ------------------------------------------------------- */
+
+/* The card is a button and Save is another one, so they sit side by side
+   in a cell rather than one inside the other. */
+.leadcell { position: relative; }
+.leadcell .lead { padding-right: 86px; }
+
+.savewrap { position: absolute; top: 8px; right: 8px; }
+.savebtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.savebtn:hover { color: var(--ink); border-color: var(--accent); }
+.savebtn:disabled { opacity: .5; cursor: default; }
+.savebtn.is-saved {
+  color: var(--ready);
+  border-color: var(--ready);
+  background: color-mix(in srgb, var(--ready) 12%, transparent);
+}
+
+.navsaved { display: inline-flex; align-items: center; gap: 5px; }
+.navcount {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+/* the shortlist page -------------------------------------------------- */
+
+.savedbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.savedbar form { margin-left: auto; }
+
+.savedlist { display: flex; flex-direction: column; gap: 10px; }
+.savedcard {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.savedcard-score {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+  font-size: 17px;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+}
+.savedcard-main { flex: 1 1 auto; min-width: 0; }
+.savedcard-co { margin: 0; font-size: 15px; font-weight: 580; }
+.savedcard-sub { margin: 2px 0 8px; }
+.savedcard-facts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.savedcard-facts a { color: var(--accent); overflow-wrap: anywhere; }
+.savedcard-email { margin-top: 10px; font-size: 12.5px; }
+.savedcard-email summary { cursor: pointer; color: var(--muted); }
+.savedcard-body {
+  margin: 8px 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12.5px;
+}
+.savedcard-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+}
+
+@media (max-width: 680px) {
+  .savedcard { flex-wrap: wrap; }
+  .savedcard-actions { flex-direction: row; width: 100%; }
+}

@@ -1,0 +1,3 @@
+{# Just the number. Its own fragment so the nav badge can be refreshed
+   without re-rendering the page around it. #}
+{% if saved_count %}<span class="navcount">{{ saved_count }}</span>{% endif %}

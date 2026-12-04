@@ -7,11 +7,21 @@
 
   // -- polling ------------------------------------------------------------
 
+  // Last markup each target was given. Compared against the next response
+  // rather than against el.innerHTML, which the browser re-serialises and so
+  // never matches the server's bytes.
+  const lastHtml = new WeakMap();
+
   function refresh(el) {
     return fetch(el.dataset.poll, { headers: { "X-Requested-With": "poll" } })
       .then((r) => (r.ok ? r.text() : null))
       .then((html) => {
-        if (html !== null) el.innerHTML = html;
+        if (html === null) return;
+        // Swapping in identical HTML restarts every CSS animation inside it,
+        // so the scrape spinner would jump back to the top on every poll.
+        if (lastHtml.get(el) === html) return;
+        lastHtml.set(el, html);
+        el.innerHTML = html;
       })
       .catch(() => {});
   }
@@ -48,6 +58,28 @@
   } else if (usageEl) {
     setInterval(refreshUsage, 15000);
   }
+
+  // -- scraper download ---------------------------------------------------
+  // Its own poller rather than a [data-poll] target: this one has to stop
+  // when the download finishes, and the home page has no run to watch.
+
+  const scraperBox = document.getElementById("scraper-setup");
+
+  function watchScraper() {
+    if (!scraperBox || !scraperBox.querySelector("[data-scraper-poll]")) return;
+    const url = scraperBox.querySelector("[data-scraper-poll]").dataset.scraperPoll;
+    const timer = setInterval(() => {
+      fetch(url)
+        .then((r) => (r.ok ? r.text() : null))
+        .then((html) => {
+          if (html === null) return;
+          scraperBox.innerHTML = html;
+          if (!scraperBox.querySelector("[data-scraper-poll]")) clearInterval(timer);
+        })
+        .catch(() => clearInterval(timer));
+    }, INTERVAL);
+  }
+  watchScraper();
 
   // -- detail modal -------------------------------------------------------
 
@@ -117,6 +149,40 @@
           button.textContent = original;
         }
         alert("Could not save. Check that the server is still running.");
+      });
+  });
+
+  // -- keeping a lead ------------------------------------------------------
+  // The Save button posts without leaving the page: the server returns the
+  // button in its new state, and tells us the new shortlist total so the
+  // nav badge can follow without a second request.
+
+  function setSavedBadge(count) {
+    const badge = document.getElementById("saved-count");
+    if (!badge) return;
+    badge.innerHTML = Number(count) > 0 ? `<span class="navcount">${count}</span>` : "";
+  }
+
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form.dataset && "saveForm" in form.dataset)) return;
+    event.preventDefault();
+
+    const button = form.querySelector("button");
+    if (button) button.disabled = true;
+
+    fetch(form.action, { method: "POST", body: new FormData(form) })
+      .then((r) => (r.ok ? r.text() : null))
+      .then((html) => {
+        if (html === null) throw new Error("rejected");
+        const cell = form.parentElement;
+        form.outerHTML = html;
+        const fresh = cell.querySelector("[data-save-form]");
+        if (fresh) setSavedBadge(fresh.dataset.savedCount);
+      })
+      .catch(() => {
+        if (button) button.disabled = false;
+        alert("Could not save that lead. Check that the server is still running.");
       });
   });
 

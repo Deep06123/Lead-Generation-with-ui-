@@ -1,0 +1,13 @@
+{# The keep/unkeep toggle on a lead card. Swapped in place on click, and
+   carries the new shortlist count so the nav badge can follow it. #}
+<form class="savewrap" method="post"
+      action="/runs/{{ run_id }}/leads/{{ index }}/save"
+      data-save-form data-saved-count="{{ saved_count }}">
+  <button type="submit"
+          class="savebtn {% if is_saved %}is-saved{% endif %}"
+          title="{% if is_saved %}On your shortlist — click to remove{% else %}Keep this lead{% endif %}"
+          aria-pressed="{{ 'true' if is_saved else 'false' }}">
+    <span aria-hidden="true">{% if is_saved %}&#9733;{% else %}&#9734;{% endif %}</span>
+    <span class="savebtn-text">{% if is_saved %}Saved{% else %}Save{% endif %}</span>
+  </button>
+</form>

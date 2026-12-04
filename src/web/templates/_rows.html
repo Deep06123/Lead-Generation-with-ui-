@@ -2,10 +2,17 @@
   <p class="muted empty">No valid leads yet.</p>
 {% else %}
 
-<p class="hint">Click a lead to see the company details and edit its email before you send it.</p>
+<p class="hint">
+  Click a lead to see the company details and edit its email before you send it.
+  <strong>Save</strong> keeps one on your <a href="/saved">shortlist</a>, where it stays
+  after this run is gone.
+</p>
 
 <div class="leadgrid">
   {% for row in run.rows %}
+    {# A wrapper, because the card is a button and Save is another one —
+       a button cannot contain a button. #}
+    <div class="leadcell">
     <button type="button"
             class="lead lead-{{ row.bucket }}"
             data-open="/runs/{{ run.id }}/leads/{{ row.index }}"
@@ -38,6 +45,14 @@
         {% if row.unverified_email %}<span class="flag">unverified</span>{% endif %}
       </span>
     </button>
+    {% if row.bucket != "pending" %}
+      {% with run_id = run.id,
+              index = row.index,
+              is_saved = (run.id ~ ":" ~ row.index) in saved_keys %}
+        {% include "_savebutton.html" %}
+      {% endwith %}
+    {% endif %}
+    </div>
   {% endfor %}
 </div>
 

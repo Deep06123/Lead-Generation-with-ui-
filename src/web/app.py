@@ -8,6 +8,8 @@ This application never sends email. It renders drafts and recipient addresses
 for manual copy-paste, exactly as PROJECT_GUIDE.md describes.
 """
 
+import csv
+import io
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -23,8 +25,29 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from loguru import logger
 
+from src import scraperbin
+from src.directory import (
+    MAX_RESULTS,
+    DirectoryError,
+    DirectorySpec,
+    needs_query,
+    parse_sources,
+)
+from src.directory import available as available_sources
+from src.directory import filename_for as directory_filename
+from src.directory import find as find_businesses
+from src.jobs import (
+    ALL_BOARDS,
+    DEFAULT_BOARDS,
+    ScrapeError,
+    ScrapeSpec,
+    filename_for,
+    parse_proxies,
+    spec_from_form,
+)
+from src.jobs import scrape as scrape_boards
 from src.llm import resolve_provider
-from src.loader import inspect_table
+from src.loader import inspect_table, read_table
 from src.models import Lead, ProcessedLead
 from src.pipeline import DEFAULT_FILE_TIMEOUT_MINUTES, load_thresholds, process_leads
 from src.promptsets import (
@@ -43,7 +66,9 @@ from src.reporter import (
     write_scored_csv,
     write_validation_report,
 )
+from src.scraperbin import ScraperBinaryError
 from src.settings import Settings
+from src.sources.mca import is_register_file as looks_like_register_file
 from src.validator import validate_rows
 from src.web.runs import (
     RunRegistry,
@@ -53,12 +78,43 @@ from src.web.runs import (
     prunable,
     save_state,
 )
+from src.web.saved import key_for as saved_key
+from src.web.saved import load_saved
+
+# What a run does before it validates anything: scrape job boards, search
+# business directories, or nothing at all when the file is already on disk.
+Plan = ScrapeSpec | DirectorySpec | None
 
 ALLOWED_SUFFIXES = {".csv", ".xlsx", ".xls", ".xlsm"}
 LEAD_SUFFIXES = ALLOWED_SUFFIXES
 REPORT_SUFFIXES = {".csv", ".md"}
+# What an MCA bulk download can arrive as.
+REGISTER_SUFFIXES = {".csv", ".xlsx", ".xls", ".xlsm", ".zip"}
+# Rows shown in a file preview. Enough to see the shape, not enough to hang the page.
+PREVIEW_ROWS = 25
+EXCEL_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MEDIA_TYPES = {
+    ".csv": "text/csv",
+    ".md": "text/markdown",
+    ".xlsx": EXCEL_MEDIA,
+    ".xlsm": EXCEL_MEDIA,
+    ".xls": "application/vnd.ms-excel",
+}
 # Housekeeping files that keep the folders tracked in git — never deletable.
 PROTECTED_NAMES = {".gitkeep", ".gitignore"}
+# The shortlist export. Same shape as a run's clean.csv where the columns
+# overlap, plus where each lead came from.
+SAVED_CSV_COLUMNS = (
+    "company",
+    "website",
+    "email",
+    "score",
+    "priority",
+    "subject",
+    "body",
+    "from_file",
+    "saved_at",
+)
 HERE = Path(__file__).parent
 
 
@@ -141,6 +197,7 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
         registry.restore(past)
     if registry.recent(limit=1):
         logger.info("Restored {} past run(s) from {}", len(registry.recent(999)), uploads_dir)
+    saved = load_saved(uploads_dir)
     input_dir = settings.resolve(Path("input"))
     output_dir = settings.resolve(settings.output_dir)
     prompts_dir = settings.resolve(settings.prompts_dir)
@@ -148,7 +205,14 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
     high, medium = load_thresholds(icp_path)
 
     def render(name: str, request: Request, **context: Any) -> HTMLResponse:
-        return templates.TemplateResponse(request, name, context)
+        # The shortlist is in the chrome of every page — the nav badge, and
+        # the state of each Save button — so it is injected rather than
+        # threaded through twenty call sites. An explicit kwarg still wins.
+        shared: dict[str, Any] = {
+            "saved_count": saved.count,
+            "saved_keys": saved.saved_keys(),
+        }
+        return templates.TemplateResponse(request, name, {**shared, **context})
 
     # -- pages ---------------------------------------------------------
 
@@ -167,6 +231,19 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
             output_files=list_files(output_dir, REPORT_SUFFIXES),
             prompt_sets=list_sets(prompts_dir, icp_path),
             default_timeout=DEFAULT_FILE_TIMEOUT_MINUTES,
+            all_boards=ALL_BOARDS,
+            default_boards=DEFAULT_BOARDS,
+            configured_proxies=len(settings.scrape_proxies),
+            directory_sources=available_sources(),
+            register_files=[f for f in list_files(input_dir, REGISTER_SUFFIXES)
+                            if looks_like_register_file(input_dir / f.name)],
+            has_maps_key=bool(settings.maps_api_key),
+            **_scraper_context(),
+            # Tick whichever Google source can actually run, so the form is
+            # not pre-set to the one that will refuse for want of a key.
+            default_maps_source=(
+                "google_maps" if settings.maps_api_key else "google_maps_scrape"
+            ),
             run_count=len(registry.all()),
             uploads_size=_human_size(_folder_size(uploads_dir)),
             notice=notice,
@@ -198,15 +275,57 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
     def delete_output_file(name: str = Form(...)) -> Response:
         return _delete_from(output_dir, name, "output")
 
+    @app.get("/input/file/{name}")
+    def input_file(name: str) -> Response:
+        return _download_from(input_dir, name)
+
+    @app.get("/input/preview/{name}", response_class=HTMLResponse)
+    def preview_input_file(request: Request, name: str) -> HTMLResponse:
+        """The first rows of a file, and how the pipeline would read it.
+
+        Worth seeing before a run: a file whose columns were misread produces
+        a folder of useless drafts, and you pay for every one of them.
+        """
+        path = safe_file(input_dir, name)
+        if path is None:
+            return HTMLResponse("<p class='err'>No such file in input/.</p>", status_code=404)
+        try:
+            frame = read_table(path)
+        except Exception as exc:
+            return render("_preview.html", request, filename=path.name, error=str(exc))
+
+        note, leads, problem = "", 0, ""
+        try:
+            info = inspect_table(path)
+            note, leads = info.describe(), len(info.rows)
+        except Exception as exc:
+            problem = str(exc)
+
+        shown = frame.head(PREVIEW_ROWS)
+        return render(
+            "_preview.html",
+            request,
+            filename=path.name,
+            columns=[str(c) for c in frame.columns],
+            rows=shown.astype(str).values.tolist(),
+            total=len(frame),
+            hidden=max(len(frame) - PREVIEW_ROWS, 0),
+            note=note,
+            leads=leads,
+            problem=problem,
+        )
+
     @app.get("/output/file/{name}")
     def output_file(name: str) -> Response:
-        path = safe_file(output_dir, name)
+        return _download_from(output_dir, name)
+
+    def _download_from(directory: Path, name: str) -> Response:
+        path = safe_file(directory, name)
         if path is None:
             return Response("Not found", status_code=404)
-        media = "text/markdown" if path.suffix == ".md" else "text/csv"
         return Response(
             path.read_bytes(),
-            media_type=media,
+            media_type=MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"),
             headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
         )
 
@@ -217,6 +336,52 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
     def _home(notice: str = "", error: str = "") -> RedirectResponse:
         return _redirect("/", notice=notice, error=error)
 
+    # The scraper binary is fetched once, in the background, so the page can
+    # report progress instead of holding a request open for 74 MB.
+    scraper_install: dict[str, object] = {"running": False, "percent": 0, "error": ""}
+
+    def _install_scraper() -> None:
+        def on_progress(done: int, total: int) -> None:
+            scraper_install["percent"] = int(done * 100 / total) if total else 0
+
+        try:
+            scraperbin.install(base_dir=settings.base_dir, on_progress=on_progress)
+            logger.info("Installed the Google Maps scraper binary")
+        except ScraperBinaryError as exc:
+            scraper_install["error"] = str(exc)
+            logger.warning("Scraper install failed: {}", exc)
+        except Exception as exc:  # a failed download must not kill the thread pool
+            scraper_install["error"] = f"{type(exc).__name__}: {exc}"
+            logger.exception("Scraper install failed")
+        finally:
+            scraper_install["running"] = False
+
+    @app.post("/scraper/install")
+    def install_scraper() -> Response:
+        if scraperbin.installed(settings.base_dir):
+            return _home(notice="The Google Maps scraper is already installed.")
+        if scraper_install["running"]:
+            return _home(notice="The scraper is already downloading.")
+        scraper_install.update(running=True, percent=0, error="")
+        threading.Thread(target=_install_scraper, daemon=True).start()
+        return _home(
+            notice="Downloading the Google Maps scraper (74 MB). This page shows progress."
+        )
+
+    def _scraper_context() -> dict[str, object]:
+        return {
+            "scraper_installed": scraperbin.installed(settings.base_dir),
+            "scraper_running": scraper_install["running"],
+            "scraper_percent": scraper_install["percent"],
+            "scraper_error": scraper_install["error"],
+            "scraper_version": scraperbin.VERSION,
+        }
+
+    @app.get("/scraper/card", response_class=HTMLResponse)
+    def scraper_card(request: Request) -> HTMLResponse:
+        """The install button, the progress bar, or nothing. Polled while running."""
+        return render("_scraper.html", request, **_scraper_context())
+
     def _delete_from(directory: Path, name: str, label: str) -> Response:
         path = safe_file(directory, name)
         if path is None:
@@ -225,8 +390,8 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
         logger.info("Deleted {}/{}", label, path.name)
         return _home(notice=f"Deleted {label}/{path.name}")
 
-    def _start(name: str, payload: bytes, options: RunOptions) -> RunState:
-        """Stage a file under uploads/<run_id>/ and put it in the queue."""
+    def _stage(name: str, options: RunOptions) -> RunState:
+        """Register a run and make its folder, without writing the file yet."""
         # Thresholds come from the chosen set's own ICP — a web-development run
         # must not be bucketed against the AI set's cutoffs.
         set_high, set_medium = load_thresholds(options.prompt_set.icp_file)
@@ -242,8 +407,27 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
         destination = uploads_dir / run.id
         destination.mkdir(parents=True, exist_ok=True)
         run.upload_path = destination / name
+        return run
+
+    def _start(name: str, payload: bytes, options: RunOptions) -> RunState:
+        """Stage a file under uploads/<run_id>/ and put it in the queue."""
+        run = _stage(name, options)
         run.upload_path.write_bytes(payload)
         queue.submit(run, options.prompt_set)
+        return run
+
+    def _start_scrape(spec: ScrapeSpec, options: RunOptions) -> RunState:
+        """Queue a run whose file does not exist yet — the worker fetches it."""
+        run = _stage(filename_for(spec), options)
+        run.scrape_note = spec.describe()
+        queue.submit(run, options.prompt_set, spec)
+        return run
+
+    def _start_find(spec: DirectorySpec, options: RunOptions) -> RunState:
+        """The same, for a directory search."""
+        run = _stage(directory_filename(spec), options)
+        run.scrape_note = spec.describe()
+        queue.submit(run, options.prompt_set, spec)
         return run
 
     def _read_options(prompt_set_slug: str, timeout_minutes: int) -> RunOptions:
@@ -279,6 +463,105 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
             return RedirectResponse(f"/runs/{started[0].id}", status_code=303)
         return _home(notice=f"Queued {len(started)} files.{note}")
 
+    @app.post("/scrape")
+    def start_scrape(
+        search_term: str = Form(""),
+        location: str = Form(""),
+        boards: list[str] = Form(default=[]),
+        results_wanted: int = Form(25),
+        hours_old: int = Form(0),
+        country: str = Form("usa"),
+        job_type: str = Form(""),
+        distance: int = Form(50),
+        is_remote: str = Form(""),
+        fetch_description: str = Form(""),
+        proxies: str = Form(""),
+        prompt_set: str = Form("hiring-signal"),
+        timeout_minutes: int = Form(DEFAULT_FILE_TIMEOUT_MINUTES),
+    ) -> Response:
+        try:
+            spec = spec_from_form(
+                {
+                    "search_term": search_term,
+                    "location": location,
+                    "boards": ",".join(boards),
+                    "results_wanted": results_wanted,
+                    "hours_old": hours_old,
+                    "country": country,
+                    "job_type": job_type,
+                    "distance": distance,
+                    "is_remote": is_remote,
+                    "fetch_description": fetch_description,
+                    "proxies": proxies,
+                }
+            )
+        except (ScrapeError, ValueError) as exc:
+            return _home(error=str(exc))
+
+        spec = spec.falling_back_to(settings.scrape_proxies)
+        run = _start_scrape(spec, _read_options(prompt_set, timeout_minutes))
+        logger.info("Queued scrape {} — {}", run.id, spec.describe())
+        return RedirectResponse(f"/runs/{run.id}", status_code=303)
+
+    @app.post("/find")
+    def start_find(
+        query: str = Form(""),
+        location: str = Form(""),
+        sources: list[str] = Form(default=[]),
+        limit: int = Form(60),
+        country: str = Form("in"),
+        without_website: str = Form(""),
+        since_days: int = Form(180),
+        register_file: str = Form(""),
+        proxies: str = Form(""),
+        prompt_set: str = Form("default"),
+        timeout_minutes: int = Form(DEFAULT_FILE_TIMEOUT_MINUTES),
+    ) -> Response:
+        try:
+            chosen = parse_sources(",".join(sources))
+        except ValueError as exc:
+            return _home(error=str(exc))
+        if not query.strip() and (demanding := needs_query(chosen)):
+            return _home(
+                error=(
+                    f"Enter what kind of business to look for — {', '.join(demanding)} "
+                    "cannot search without one."
+                )
+            )
+
+        spec = DirectorySpec(
+            query=query.strip(),
+            location=location.strip(),
+            sources=chosen,
+            limit=max(1, min(limit, MAX_RESULTS)),
+            country=(country.strip() or "in")[:2].lower(),
+            without_website=without_website.lower() in {"1", "true", "on", "yes"},
+            since_days=max(0, min(since_days, 3650)) or None,
+            # Only `mca` reads this, and only from input/ — never an arbitrary path.
+            path=str(chosen_file) if (chosen_file := safe_file(input_dir, register_file)) else "",
+            folder=str(input_dir),
+            proxies=parse_proxies(proxies) or tuple(settings.scrape_proxies),
+        )
+        if "google_maps" in chosen and not settings.maps_api_key:
+            return _home(
+                error=(
+                    "GOOGLE_MAPS_API_KEY is not set, so Google Maps cannot run. "
+                    "Add it to .env, or untick that source."
+                )
+            )
+        if "google_maps_scrape" in chosen and not scraperbin.installed(settings.base_dir):
+            return _home(
+                error=(
+                    "The Google Maps scraper is not installed yet, so that source "
+                    "cannot run. Use the Install button beside the Directories "
+                    "checkboxes — it is a one-off 74 MB download, no key needed."
+                )
+            )
+
+        run = _start_find(spec, _read_options(prompt_set, timeout_minutes))
+        logger.info("Queued directory search {} — {}", run.id, spec.describe())
+        return RedirectResponse(f"/runs/{run.id}", status_code=303)
+
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     def run_page(request: Request, run_id: str) -> HTMLResponse:
         run = registry.get(run_id)
@@ -298,7 +581,86 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
         run = registry.get(run_id)
         if run is None:
             return HTMLResponse("", status_code=404)
-        return render("_rows.html", request, run=run)
+        return render("_rows.html", request, run=run, saved_keys=saved.saved_keys())
+
+    # -- the shortlist -------------------------------------------------
+
+    @app.get("/saved", response_class=HTMLResponse)
+    def saved_page(request: Request, notice: str = "", error: str = "") -> HTMLResponse:
+        return render(
+            "saved.html",
+            request,
+            leads=saved.all(),
+            saved_count=saved.count,
+            live_runs={run.id for run in registry.all()},
+            notice=notice,
+            error=error,
+        )
+
+    @app.post("/runs/{run_id}/leads/{index}/save", response_class=HTMLResponse)
+    def toggle_saved(request: Request, run_id: str, index: int) -> HTMLResponse:
+        """Keep a lead, or let it go. Returns the button in its new state."""
+        run = registry.get(run_id)
+        row = run.row(index) if run else None
+        if run is None or row is None:
+            return HTMLResponse("<p class='err'>Lead not found.</p>", status_code=404)
+
+        if saved.has(run_id, index):
+            saved.remove(saved_key(run_id, index))
+        else:
+            saved.add(run, row)
+        return render(
+            "_savebutton.html",
+            request,
+            run_id=run_id,
+            index=index,
+            is_saved=saved.has(run_id, index),
+            saved_count=saved.count,
+        )
+
+    @app.post("/saved/{key}/remove")
+    def remove_saved(key: str) -> Response:
+        lead = saved.remove(key)
+        if lead is None:
+            return _redirect("/saved", error="That lead is no longer on the shortlist.")
+        return _redirect("/saved", notice=f"Removed {lead.company}.")
+
+    @app.post("/saved/clear")
+    def clear_saved() -> Response:
+        count = saved.clear()
+        return _redirect("/saved", notice=f"Cleared {count} saved lead(s).")
+
+    @app.get("/saved/count", response_class=HTMLResponse)
+    def saved_count_fragment(request: Request) -> HTMLResponse:
+        """The nav badge, refreshed without reloading the page."""
+        return render("_savedcount.html", request, saved_count=saved.count)
+
+    @app.get("/saved/download/saved.csv")
+    def download_saved() -> Response:
+        """The shortlist as a CSV, in the same shape as a run's clean.csv."""
+        rows = [
+            {
+                "company": lead.company,
+                "website": lead.website,
+                "email": lead.email,
+                "score": lead.score,
+                "priority": lead.priority,
+                "subject": lead.subject,
+                "body": lead.body,
+                "from_file": lead.from_file,
+                "saved_at": lead.saved_at,
+            }
+            for lead in saved.all()
+        ]
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(SAVED_CSV_COLUMNS))
+        writer.writeheader()
+        writer.writerows(rows)
+        return Response(
+            buffer.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="saved.csv"'},
+        )
 
     @app.get("/runs/{run_id}/leads/{index}", response_class=HTMLResponse)
     def lead_detail(request: Request, run_id: str, index: int) -> HTMLResponse:
@@ -477,8 +839,75 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
             write_scored_csv(results, target / "scored.csv")
             write_review(results, target / "review.md")
 
-    def _execute(run: RunState, prompt_set: PromptSet) -> None:
+    def _scrape_into(run: RunState, spec: ScrapeSpec) -> bool:
+        """Fetch postings for `run`. False means the run is already finished.
+
+        The CSV lands in input/ as well as the run folder, so a scrape you
+        liked can be re-run against a different prompt set without fetching
+        it again.
+        """
+        run.status = "scraping"
+        run.scrape_kind = "jobs"
+        run.scrape_note = spec.describe()
+        save_state(run)
         try:
+            result = scrape_boards(spec, run.upload_path)
+        except ScrapeError as exc:
+            run.status = "error"
+            run.error = str(exc)
+            save_state(run)
+            return False
+
+        run.scrape_note = f"{spec.describe()} — {result.summary()}"
+        run.source_problems = result.problems()
+        if result.postings == 0:
+            run.status = "complete"
+            run.error = "No postings matched. Widen the search, or drop the age limit."
+            save_state(run)
+            return False
+
+        try:
+            (input_dir / run.filename).write_bytes(run.upload_path.read_bytes())
+        except OSError as exc:  # a full disk must not lose the run we just fetched
+            logger.warning("Could not copy scrape into input/: {}", exc)
+        return True
+
+    def _find_into(run: RunState, spec: DirectorySpec) -> bool:
+        """Search directories for `run`. False means the run is already finished."""
+        run.status = "scraping"
+        run.scrape_kind = "directory"
+        run.scrape_note = spec.describe()
+        save_state(run)
+        try:
+            result = find_businesses(spec, run.upload_path)
+        except DirectoryError as exc:
+            run.status = "error"
+            run.error = str(exc)
+            run.source_problems = list(exc.reasons)
+            save_state(run)
+            return False
+
+        run.scrape_note = f"{spec.describe()} — {result.summary()}"
+        run.source_problems = result.problems()
+        if not result.found:
+            run.status = "complete"
+            run.error = "Nothing matched. Widen the search, or drop the no-website filter."
+            save_state(run)
+            return False
+
+        try:
+            (input_dir / run.filename).write_bytes(run.upload_path.read_bytes())
+        except OSError as exc:
+            logger.warning("Could not copy the search into input/: {}", exc)
+        return True
+
+    def _execute(run: RunState, prompt_set: PromptSet, spec: Plan = None) -> None:
+        try:
+            if isinstance(spec, ScrapeSpec) and not _scrape_into(run, spec):
+                return
+            if isinstance(spec, DirectorySpec) and not _find_into(run, spec):
+                return
+
             run.status = "validating"
             info = inspect_table(run.upload_path)
             run.source_note = info.describe()
@@ -545,20 +974,24 @@ class RunQueue:
 
     Several files launched together would multiply concurrency by the number
     of files and trip provider rate limits, so they wait their turn instead.
+    A scrape waits in the same line: job boards rate-limit too, and a scrape
+    racing a scoring run would compete for the same outbound requests.
     """
 
     def __init__(self) -> None:
-        self._pending: deque[tuple[RunState, PromptSet]] = deque()
+        self._pending: deque[tuple[RunState, PromptSet, Plan]] = deque()
         self._lock = threading.Lock()
-        self._worker: Callable[[RunState, PromptSet], None] | None = None
+        self._worker: Callable[[RunState, PromptSet, Plan], None] | None = None
         self._thread: threading.Thread | None = None
 
-    def bind(self, worker: Callable[[RunState, PromptSet], None]) -> None:
+    def bind(self, worker: Callable[[RunState, PromptSet, Plan], None]) -> None:
         self._worker = worker
 
-    def submit(self, run: RunState, prompt_set: PromptSet) -> None:
+    def submit(
+        self, run: RunState, prompt_set: PromptSet, spec: Plan = None
+    ) -> None:
         with self._lock:
-            self._pending.append((run, prompt_set))
+            self._pending.append((run, prompt_set, spec))
             self._renumber()
             idle = self._thread is None or not self._thread.is_alive()
             if idle:
@@ -568,7 +1001,7 @@ class RunQueue:
             thread.start()
 
     def _renumber(self) -> None:
-        for position, (run, _) in enumerate(self._pending, start=1):
+        for position, (run, _, _) in enumerate(self._pending, start=1):
             run.queue_position = position
 
     def _drain(self) -> None:
@@ -577,13 +1010,13 @@ class RunQueue:
                 if not self._pending:
                     self._thread = None
                     return
-                run, prompt_set = self._pending.popleft()
+                run, prompt_set, spec = self._pending.popleft()
                 self._renumber()
             run.queue_position = 0
             if self._worker is None:
                 continue
             try:
-                self._worker(run, prompt_set)
+                self._worker(run, prompt_set, spec)
             except Exception as exc:
                 # One bad file must never strand the ones queued behind it.
                 run.status = "error"

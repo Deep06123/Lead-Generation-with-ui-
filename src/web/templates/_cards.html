@@ -1,7 +1,18 @@
 <div class="status-line" data-status="{{ run.status }}">
+  {% if run.is_running or run.status == "queued" %}
+    {# Nothing on this page moves while a fetch is out; the spinner is the
+       only sign the run is alive rather than wedged. #}
+    <span class="spinner" role="status" aria-label="working"></span>
+  {% endif %}
   {% if run.status == "queued" %}
     Queued — {{ run.queue_position }} file{{ "" if run.queue_position == 1 else "s" }} ahead.
     Files run one at a time to stay under provider rate limits.
+  {% elif run.status == "scraping" %}
+    {% if run.scrape_kind == "directory" %}
+      Searching business directories&hellip; this takes a minute or two.
+    {% else %}
+      Scraping job boards&hellip; this takes a minute or two, longer with descriptions on.
+    {% endif %}
   {% elif run.status == "validating" %}
     Reading the file&hellip;
   {% elif run.status == "processing" %}
@@ -11,12 +22,21 @@
   {% elif run.timed_out %}
     Stopped at the {{ run.timeout_minutes }}-minute limit.
     {{ run.processed - run.skipped }} of {{ run.valid }} leads finished; the rest were skipped.
+  {% elif run.error %}
+    {# Finished, but with nothing to show for it — say why. #}
+    Finished. <span class="warn">{{ run.error }}</span>
   {% else %}
     Finished. {{ run.processed }} of {{ run.valid }} leads processed.
   {% endif %}
 </div>
 
-<div class="progress"><div class="bar" style="width: {{ run.percent }}%"></div></div>
+<div class="progress">
+  {% if run.is_waiting %}
+    <div class="bar bar-waiting"></div>
+  {% else %}
+    <div class="bar" style="width: {{ run.percent }}%"></div>
+  {% endif %}
+</div>
 
 <div class="cards">
   <div class="card">
@@ -52,6 +72,58 @@
   </div>
   {% endif %}
 </div>
+
+{% if run.source_problems %}
+  <div class="skips {% if run.status == 'error' %}skips-all{% endif %}">
+    <p class="skips-head">
+      <strong>
+        {%- if run.status == "error" -%}
+          No source answered.
+        {%- else -%}
+          Some sources had trouble.
+        {%- endif -%}
+      </strong>
+    </p>
+    <ul class="problems">
+      {% for line in run.source_problems %}
+        <li>{{ line }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+{% endif %}
+
+{% if run.skipped_reasons and not run.is_running %}
+  <div class="skips {% if not run.valid %}skips-all{% endif %}">
+    <p class="skips-head">
+      {% if not run.valid %}
+        <strong>No row in this file could be used.</strong>
+      {% else %}
+        <strong>{{ run.invalid }} of {{ run.total_rows }} rows were skipped.</strong>
+      {% endif %}
+    </p>
+    <ul>
+      {% for reason, count in run.skipped_reasons[:4] %}
+        <li><b>{{ count }}</b> &times; {{ reason }}</li>
+      {% endfor %}
+      {% if run.skipped_reasons | length > 4 %}
+        <li class="muted">and {{ run.skipped_reasons | length - 4 }} other reason(s)</li>
+      {% endif %}
+    </ul>
+    {% if not run.valid and "no website" in run.skipped_reasons[0][0] %}
+      <p class="skips-hint">
+        A job board that only links its own profile pages gives no company website, and
+        a profile page is not one &mdash; scoring needs a homepage to read. Naukri and
+        Bayt do this; Indeed and LinkedIn usually carry the real site. Re-scrape with
+        <code>indeed</code> or <code>linkedin</code>, or turn on <em>Read each posting</em>
+        to pull addresses out of the ads themselves.
+      </p>
+    {% endif %}
+    <p class="skips-hint muted">
+      Every skipped row and its reason is in
+      <a href="/runs/{{ run.id }}/download/validation.csv">validation.csv</a>.
+    </p>
+  </div>
+{% endif %}
 
 <p class="muted validation">
   {{ run.valid }} valid &middot; {{ run.invalid }} invalid &middot; {{ run.duplicates }} duplicates removed

@@ -4,6 +4,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+from src.jobs import parse_proxies
 from src.llm import PROVIDERS, find_configured_provider, resolve_provider
 
 
@@ -22,6 +23,14 @@ class Settings(BaseModel):
     llm_model: str = ""
 
     quiet_terminal: bool = False
+
+    # Proxies for job-board scrapes, used when a run does not name its own.
+    # Boards block datacentre IPs, so this is usually set once and forgotten.
+    scrape_proxies: list[str] = Field(default_factory=list)
+    # Google Places API key, for the google_maps directory source. Read from
+    # the environment by src.sources.places; mirrored here so the CLI and the
+    # dashboard can say whether it is set without importing the source.
+    maps_api_key: str = ""
 
     def resolve(self, path: Path) -> Path:
         return path if path.is_absolute() else self.base_dir / path
@@ -82,6 +91,8 @@ def load_settings() -> Settings:
         llm_model=model or provider.default_model,
         request_timeout=timeout,
         quiet_terminal=quiet,
+        scrape_proxies=list(parse_proxies(os.getenv("SCRAPE_PROXIES", ""))),
+        maps_api_key=os.getenv("GOOGLE_MAPS_API_KEY", "").strip(),
     )
 
 

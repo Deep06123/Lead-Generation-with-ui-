@@ -8,6 +8,7 @@ ALL_KEYS = [
     "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY",
     "DEEPSEEK_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY",
     "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
+    "SCRAPE_PROXIES",
 ]
 
 
@@ -77,3 +78,13 @@ def test_keyless_local_provider_counts_as_configured(
 
     assert settings.has_api_key
     assert settings.llm_base_url == "http://localhost:11434/v1"
+
+
+def test_scrape_proxies_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCRAPE_PROXIES", "http://a:1, http://b:2")
+
+    assert load_settings().scrape_proxies == ["http://a:1", "http://b:2"]
+
+
+def test_no_scrape_proxies_is_an_empty_list() -> None:
+    assert load_settings().scrape_proxies == []

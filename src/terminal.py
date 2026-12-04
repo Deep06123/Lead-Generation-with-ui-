@@ -59,5 +59,12 @@ def section(title: str) -> None:
     _console.rule(f"[bold]{title}")
 
 
+def print_columns(names: list[str]) -> None:
+    """A long list of short names, laid out in columns rather than one per line."""
+    from rich.columns import Columns
+
+    _console.print(Columns(sorted(names), padding=(0, 2), expand=False))
+
+
 def print_table(table: object) -> None:
     _console.print(table)

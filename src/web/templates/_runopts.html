@@ -1,10 +1,11 @@
-{# Shared by the upload form and the input/ folder form. #}
+{# Shared by the upload form, the input/ folder form and the scrape form.
+   Set `selected` before including to preselect a prompt set. #}
 <div class="runopts">
   <label class="opt">
     <span class="opt-label">Prompt set</span>
     <select name="prompt_set">
       {% for s in prompt_sets %}
-        <option value="{{ s.slug }}">{{ s.name }}</option>
+        <option value="{{ s.slug }}"{% if s.slug == selected %} selected{% endif %}>{{ s.name }}</option>
       {% endfor %}
     </select>
     <span class="opt-hint">What you're selling. <a href="/prompts">Manage</a></span>

@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Saved leads — Lead Pipeline{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Saved leads</h1>
+  <p class="lede">
+    The ones worth acting on, kept out of the runs they came from. A run can be
+    deleted and these stay — each is a copy of the lead as it was when you kept it,
+    not a link to it. Nothing here is sent.
+  </p>
+</section>
+
+{% if error %}<p class="banner banner-error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="banner banner-ok">{{ notice }}</p>{% endif %}
+
+{% if not leads %}
+  <p class="muted empty">
+    Nothing saved yet. Open a run and press <strong>Save</strong> on a lead worth keeping.
+  </p>
+{% else %}
+
+<div class="savedbar">
+  <span class="muted sm">
+    {{ leads | length }} lead{{ "" if leads | length == 1 else "s" }}
+  </span>
+  <a class="btn btn-sm" href="/saved/download/saved.csv">Download saved.csv</a>
+  <form method="post" action="/saved/clear"
+        data-confirm="Remove every saved lead? The runs themselves are untouched.">
+    <button class="btn btn-sm btn-danger" type="submit">Clear all</button>
+  </form>
+</div>
+
+<div class="savedlist">
+  {% for lead in leads %}
+    <article class="savedcard">
+      <div class="savedcard-score badge-{{ lead.bucket }}">
+        {% if lead.score is not none %}{{ lead.score }}{% else %}&mdash;{% endif %}
+      </div>
+
+      <div class="savedcard-main">
+        <h2 class="savedcard-co">{{ lead.company }}</h2>
+        <p class="savedcard-sub muted sm">
+          {% if lead.priority %}{{ lead.priority }} priority{% endif %}
+          {%- if lead.has_email %} &middot; email drafted{% endif %}
+          {%- if lead.saved_on %} &middot; saved {{ lead.saved_on }}{% endif %}
+          {%- if lead.from_file %} &middot; from {{ lead.from_file }}{% endif %}
+        </p>
+
+        <div class="savedcard-facts">
+          {% if lead.website %}
+            <a href="{{ lead.website }}" target="_blank" rel="noopener">{{ lead.website }}</a>
+          {% else %}
+            <span class="flag flag-ok">no website</span>
+          {% endif %}
+          {% if lead.email %}
+            <code class="addr">{{ lead.email }}</code>
+            <button class="copy" type="button" data-copy="{{ lead.email }}">copy address</button>
+            {% if lead.unverified_email %}
+              <span class="flag" title="Guessed from the domain — confirm before sending">unverified</span>
+            {% endif %}
+          {% endif %}
+        </div>
+
+        {% if lead.has_email %}
+          <details class="savedcard-email">
+            <summary>{{ lead.subject or "Draft email" }}</summary>
+            <pre class="savedcard-body">{{ lead.body }}</pre>
+            <button class="btn btn-sm" type="button"
+                    data-copy="Subject: {{ lead.subject }}&#10;&#10;{{ lead.body }}">
+              Copy email
+            </button>
+          </details>
+        {% endif %}
+      </div>
+
+      <div class="savedcard-actions">
+        {% if lead.run_id in live_runs %}
+          <a class="btn btn-sm" href="/runs/{{ lead.run_id }}">Open run</a>
+        {% else %}
+          <span class="muted sm" title="The run this came from has been deleted">run gone</span>
+        {% endif %}
+        <form method="post" action="/saved/{{ lead.key }}/remove">
+          <button class="btn btn-sm btn-danger" type="submit">Remove</button>
+        </form>
+      </div>
+    </article>
+  {% endfor %}
+</div>
+
+{% endif %}
+{% endblock %}

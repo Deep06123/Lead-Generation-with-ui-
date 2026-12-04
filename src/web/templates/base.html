@@ -11,6 +11,9 @@
     <a class="brand" href="/">Lead&nbsp;Pipeline</a>
     <nav class="topnav">
       <a href="/">Runs</a>
+      <a class="navsaved" href="/saved">
+        Saved<span id="saved-count" data-saved-badge="/saved/count">{% include "_savedcount.html" %}</span>
+      </a>
       <a href="/prompts">Prompt sets</a>
     </nav>
     <span class="tag">review only &middot; nothing is sent</span>
@@ -19,6 +22,11 @@
   <main class="wrap">
     {% block content %}{% endblock %}
   </main>
+  {# One dialog for every page: lead details on a run, file previews on the index. #}
+  <dialog id="detail" class="modal">
+    <button class="modal-x" type="button" data-close-modal aria-label="Close">&times;</button>
+    <div id="detail-body"></div>
+  </dialog>
   <script src="/static/app.js"></script>
 </body>
 </html>

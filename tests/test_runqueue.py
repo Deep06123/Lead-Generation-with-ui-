@@ -2,6 +2,7 @@ import threading
 import time
 from pathlib import Path
 
+from src.jobs import ScrapeSpec
 from src.promptsets import PromptSet
 from src.web.app import RunQueue
 from src.web.runs import RunState
@@ -23,7 +24,7 @@ def test_files_run_one_at_a_time() -> None:
     done = threading.Event()
     finished: list[str] = []
 
-    def worker(run: RunState, _: PromptSet) -> None:
+    def worker(run: RunState, _: PromptSet, __: ScrapeSpec | None = None) -> None:
         nonlocal live, peak
         with lock:
             live += 1
@@ -50,7 +51,7 @@ def test_queue_positions_are_reported_then_cleared() -> None:
     seen: dict[str, int] = {}
     started = threading.Event()
 
-    def worker(run: RunState, _: PromptSet) -> None:
+    def worker(run: RunState, _: PromptSet, __: ScrapeSpec | None = None) -> None:
         started.set()
         release.wait(timeout=5)
 
@@ -75,7 +76,7 @@ def test_an_erroring_file_does_not_stall_the_queue() -> None:
     processed: list[str] = []
     done = threading.Event()
 
-    def worker(run: RunState, _: PromptSet) -> None:
+    def worker(run: RunState, _: PromptSet, __: ScrapeSpec | None = None) -> None:
         processed.append(run.id)
         if run.id == "bad":
             raise RuntimeError("boom")
@@ -89,3 +90,23 @@ def test_an_erroring_file_does_not_stall_the_queue() -> None:
 
     assert done.wait(timeout=10), "a failing file must not block the ones behind it"
     assert processed == ["good", "bad", "also-good"]
+
+
+def test_a_scrape_spec_reaches_the_worker() -> None:
+    """A scrape waits in the same line as a file, carrying its search with it."""
+    seen: list[ScrapeSpec | None] = []
+    done = threading.Event()
+
+    def worker(run: RunState, _: PromptSet, spec: ScrapeSpec | None = None) -> None:
+        seen.append(spec)
+        if len(seen) == 2:
+            done.set()
+
+    queue = RunQueue()
+    queue.bind(worker)
+    queue.submit(_run("uploaded"), _set())
+    queue.submit(_run("scraped"), _set(), ScrapeSpec(search_term="react developer"))
+
+    assert done.wait(timeout=10)
+    assert seen[0] is None, "an upload carries no search"
+    assert seen[1] is not None and seen[1].search_term == "react developer"

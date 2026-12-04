@@ -46,3 +46,6 @@ uploads/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Vendored Google Maps scraper binary (74 MB, fetched on demand)
+vendor/

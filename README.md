@@ -1,6 +1,6 @@
 # Lead Pipeline
 
-Internal CLI pipeline that validates Apollo CSV exports, analyzes supplied company homepages, scores leads against a configurable ICP, and creates personalized emails for manual review and sending.
+Internal CLI pipeline that takes a lead list — an Apollo export, a job-board scrape, or a business-directory search it runs itself — researches each company, scores it against a configurable ICP, and drafts a personalized message for manual review and sending.
 
 ## Setup
 
@@ -59,6 +59,240 @@ For accounts exports there is no contact address, so one is derived from the dom
 
 Only the supplied homepage is fetched. The application does not crawl websites, scrape Apollo, or send email.
 
+## Job boards as a lead source
+
+A company advertising a role it cannot fill has work that is defined, funded, and unstaffed.
+[JobSpy](https://github.com/speedyapply/JobSpy) fetches those postings and the pipeline treats
+them as leads:
+
+```bash
+uv run lead-pipeline boards                               # which boards you can ask
+uv run lead-pipeline scrape "react developer" -l Chicago  # writes input/jobs-*.csv
+uv run lead-pipeline scrape "php developer" --run         # scrape, then score in one go
+```
+
+Useful flags: `--boards/-b` (default `indeed,linkedin`), `--results/-n` **per board**,
+`--hours-old`, `--job-type contract`, `--remote`, `--country` (Indeed, Glassdoor and SEEK),
+`--proxy` (repeatable), and `--descriptions`.
+
+`--descriptions` fetches each posting's own page so a real address in the ad is found instead of
+guessing `contact@<domain>`. It costs one extra request per posting and is blocked more often.
+Only Indeed returns descriptions without it.
+
+Two rules keep the output honest, both in `src/loader.py`:
+
+- **The website must be the company's own.** An Indeed or LinkedIn profile page is not a company
+  site, so it is dropped rather than used to invent `contact@indeed.com`.
+- **One company, one lead.** A firm advertising four roles is one prospect, not four.
+
+The scrape is also available on the dashboard ("Or scrape job boards"), which queues it behind any
+running file — job boards rate-limit too. Either way the CSV lands in `input/`, so a scrape you
+liked can be re-scored against a different prompt set without fetching it again.
+
+The `hiring-signal` prompt set in `config/prompts/` is written for this input; pair it with
+`--prompts hiring-signal`.
+
+### Which boards actually work
+
+Measured live on 30 November 2026, 8 postings per board, with `--descriptions`:
+
+| Board | Verdict |
+|---|---|
+| `indeed` | **best** — the only board returning descriptions with the search |
+| `glassdoor` | works |
+| `seek` | works with `--descriptions` (0 leads without) |
+| `bdjobs` | works with `--descriptions` (0 leads without) |
+| `linkedin` | works, but rate-limits hard on repeat calls — use a proxy |
+| `naukri`, `bayt`, `hellowork` | fetch fine, **0 leads** — they link only their own profile pages and publish no address in the ad either |
+| `zip_recruiter` | failing — responds `307` |
+| `google` | failing — returns no job data (already excluded from the defaults) |
+
+`lead-pipeline boards` prints this. The best measured combination is
+`-b indeed,glassdoor,seek --descriptions`.
+
+`--country` only reaches Indeed, Glassdoor and SEEK — but JobSpy validates it up front, so an
+unsupported value fails *every* board in the run. Bangladesh is the trap: `bdjobs` is a
+Bangladeshi board and "bangladesh" is not a country JobSpy knows. Leave it at the default for
+the regional boards, and see `lead-pipeline countries` for the 68 accepted names.
+
+Boards block datacentre IPs aggressively. A board that fails is reported per board and the others
+still run; only an all-boards failure stops the scrape, so an empty file never gets mistaken for
+"nobody is hiring".
+
+Proxies help with that, and are rotated one request at a time. Set them once in `.env`:
+
+```bash
+SCRAPE_PROXIES=http://user:pass@host:8080,http://user:pass@host2:8080
+```
+
+Or name them per run with `--proxy` (repeatable) on the CLI, or the **Proxies** box on the
+dashboard form (one per line, or comma-separated). A proxy named on the run wins over
+`SCRAPE_PROXIES` — the point of naming one is to use that one.
+
+Proxies are held in memory for the run only. A proxy URL usually carries a username and password,
+so the run's saved description records the count and never the URLs.
+
+## Business directories as a lead source
+
+The other half of the sourcing story. A job ad says a company has work it cannot staff; a
+directory listing says a company exists, how busy it looks, and **whether it has a website at
+all**. For selling web development the second signal is the stronger one — a restaurant with
+400 reviews and no site is a better prospect than one that already has a site.
+
+```bash
+uv run lead-pipeline sources                                   # which directories you can ask
+uv run lead-pipeline find dentists -l Mohali --without-website
+uv run lead-pipeline find "furniture manufacturer" -s indiamart -l Jalandhar
+```
+
+| Source | What it gives | Reliability |
+|---|---|---|
+| `google_maps` | name, address, phone, website, category, rating, reviews | **official Places API** — needs a key, costs money, ToS-clean |
+| `google_maps_scrape` | the same, **plus email** | **free** — a scraper you host; against Google's terms |
+| `indiamart` | B2B suppliers and manufacturers, name + city | **not working** — see below |
+| `justdial` | local businesses, name + city + rating | **not working** — see below |
+| `mca` | newly incorporated Indian companies, **with an email address** | free official bulk file you download — not fetched |
+
+Naming no source searches Google Maps by whichever road is open: the Places API if
+`GOOGLE_MAPS_API_KEY` is set, the scraper if not. `sources` marks the one you would get
+with a `*`, and both the CLI and the dashboard decide the same way — so a machine with no
+key never fails a search just for want of one.
+
+### Google Maps without the bill
+
+`google_maps_scrape` is the same directory by the other road:
+[gosom/google-maps-scraper](https://github.com/gosom/google-maps-scraper), kept **inside
+this repo** and run as a subprocess. No Docker, no service, no second window — a search
+writes its query to a file, runs the binary once, and reads the CSV it leaves behind.
+
+The binary is a 74 MB static build and is not committed. Fetch it once, from the dashboard
+(**Install the scraper**, under the Directories checkboxes) or from the CLI:
+
+```bash
+uv run lead-pipeline scraper install        # into vendor/, checksum-verified
+uv run lead-pipeline scraper status         # where it is, or where it would go
+uv run lead-pipeline scraper remove         # delete it again
+
+uv run lead-pipeline find dentists -l Mohali                  # if no API key is set
+uv run lead-pipeline find dentists -l Mohali -s google_maps_scrape   # always
+```
+
+The first search after that downloads a browser (~400 MB, once, into
+`~/.cache/ms-playwright`). The scraper does that itself.
+
+It is pinned to one release and checked against the project's own published SHA-256 before
+it is made executable — this downloads a program and runs it, so a mismatch is a hard stop
+rather than a warning. `MAPS_SCRAPER_BIN` points at a binary you built or installed
+yourself and skips all of that. `MAPS_SCRAPER_EMAIL`, `MAPS_SCRAPER_DEPTH`,
+`MAPS_SCRAPER_WORKERS`, `MAPS_SCRAPER_MAX_MINUTES` and `MAPS_SCRAPER_LANG` are documented
+in `.env.example`.
+
+**What it buys you.** No key, no billing account, no per-search cost, and an **email
+address** — which it finds by opening the business's own website and following its contact
+links. Until now `mca` was the only source here that had one.
+
+**What it costs you.** It drives a headless browser against maps.google.com. Google's terms
+do not permit that, and the page changes without warning, so this is the source that will
+break — the opposite bargain from the Places API. It is also slow where the API is instant,
+because somewhere a browser is scrolling a map. `find` prints an upper bound before it
+starts.
+
+**Measured on 1 December 2026** (Mohali/Zirakpur/Kharar, no proxy):
+
+| Search | Returned | Time |
+|---|---|---|
+| dentists, with emails | 20 businesses, 8 emails | 84s |
+| cafes, no emails | 20 businesses, 7 with no website | 59s |
+| gyms, with emails | 20 businesses, 10 with no website, 7 emails | 59s |
+| opticians, no emails | 16 businesses, 10 with no website | 28s |
+
+One scroll is about 20 businesses, and most local searches run out after one or two, so a
+bigger `--limit` usually costs nothing. Email collection is the expensive part: it is a
+second website fetched and read per business.
+
+Two notes on using it:
+
+- **Do not tick both Google sources.** They find the same businesses and merge into one row
+  on the phone number, so the only thing the second one adds is the bill from the first.
+- **Emails and `--without-website` do not mix.** An email can only be found by visiting a
+  site, and `--without-website` keeps only the businesses that have none. So email
+  collection switches itself off in that mode; `MAPS_SCRAPER_EMAIL=1` forces it back on if
+  you want both halves of a list.
+
+### Newly registered companies (MCA)
+
+The best signal of the four, and the only free official one. A company incorporated last month
+has no website, has money in the bank, and nobody has told it that yet. The register also
+publishes an **email address** for most companies, which no other directory here does.
+
+It is not fetched: the Ministry of Corporate Affairs has no API and its search sits behind a
+captcha. What it does publish is a free bulk file. Download it once a month —
+
+- `mca.gov.in` → MCA Services → Master Data, or
+- `data.gov.in` → search "Company Master Data"
+
+— drop the `.xlsx`, `.csv` or `.zip` into `input/`, and it is picked up automatically:
+
+```bash
+uv run lead-pipeline find -s mca -l Punjab                    # every new company in Punjab
+uv run lead-pipeline find "computer programming" -s mca       # filter on business activity
+uv run lead-pipeline find -s mca -f ~/Downloads/mca.zip --since-days 30
+```
+
+`QUERY` is optional for `mca` alone — "every new company in Punjab" is a complete search, and
+the term only filters on business activity. `--since-days` defaults to 180, which matters for
+the master file (it lists every company ever registered, and a firm incorporated in 2011 is not
+a new-business lead). Struck-off and dissolved companies are dropped. Column names drift between
+years and between the two portals, so headers are matched by meaning rather than exact spelling.
+
+### IndiaMART and JustDial
+
+Measured on 30 November 2026: **neither returns results to any client we can run**, and the
+reason is not a stale selector.
+
+- **IndiaMART** caps its response to non-browser clients at exactly 30,000 bytes and ships a
+  Next.js shell whose `searchResponse` is `null`. It parses the query correctly — the page
+  echoes back the right keyword and city — and then returns nothing. A headless Chromium does
+  no better: the page loads GoKwik bot fingerprinting and never requests the listings at all.
+- **JustDial** returns a 14-byte shell over plain HTTP and refuses headless Chromium outright
+  with `ERR_HTTP2_PROTOCOL_ERROR`.
+
+Both are kept, failing loudly with the real diagnosis, in case this changes. Neither permits
+automated collection in its terms.
+
+One trap worth knowing about: IndiaMART's shell pads itself with **hardcoded placeholder
+cards** — a search for "dentists in Mohali" comes back decorated with "cotton t-shirts
+supplier, Noida". `_is_placeholder()` refuses anything carrying those `static*` class names,
+because a source that invents plausible-looking leads is far more dangerous than one that
+returns none. There is a test pinning that behaviour.
+
+**Use `google_maps` (or `google_maps_scrape`) and `mca`.** Those work.
+
+**Cost.** Asking Places for a website field bills at the Enterprise tier: ~$35 per 1,000
+requests, with the first 1,000 a month free. One request returns 20 businesses, so the free
+allowance covers roughly 20,000 businesses a month. `find` prints the estimate and asks before
+spending anything; pass `--yes` to skip the prompt. "Has no website" is not something the API
+can filter on, so `--without-website` filters after fetching — you pay for the ones that do
+have a site.
+
+Businesses found by more than one source are merged on their phone number, so the same shop
+spelled two ways is one lead.
+
+### Leads with no website
+
+These are the good ones, and they need the pipeline to work differently:
+
+- **Nothing to fetch.** There is no homepage, so `summarize_company()` reads the *listing*
+  instead — category, rating, review count, address — introduced to the model as a third
+  party's description rather than the company's own words.
+- **No email, ever.** Maps does not publish addresses, and `contact@` a business with no domain
+  would bounce, so none is invented. The draft is reached by phone instead; `review.md` names
+  the channel rather than printing an empty `Email:` line.
+
+A `Lead` therefore needs a company name plus **at least one** of website, email or phone — one
+to research by, or one to reach them by. That is looser than it used to be: a lead with a
+website but no address now gets through, where before it was dropped.
+
 ## Dashboard
 
 ```bash
@@ -72,19 +306,35 @@ Prints a URL. Open it, upload a CSV or Excel file, and watch the run fill in liv
 - **Rows** — company, recipient address with a copy button, score, and the full draft inline.
 - **Downloads** — the same four reports the CLI writes.
 
+### Saved leads
+
+A run is a batch: you read it once and most of it is noise. **Save** on a lead card keeps it
+on a shortlist — the **Saved** tab in the header, with a count beside it — and `/saved` holds
+every lead you kept, across every run, newest first, with its draft and a
+`Download saved.csv`.
+
+What is stored is a copy, not a link. Delete the run a lead came from and the lead stays,
+marked *run gone*; the shortlist lives in `uploads/saved.json` and survives a restart.
+Saving does not touch the run or its reports.
+
 Nothing is sent. There is no SMTP anywhere in the project: you copy the draft and send it yourself.
-Runs are held in memory and lost on restart; the files in `output/` are the durable record.
 
 ## Commands
 
 ```bash
+uv run lead-pipeline scrape "react developer" -l Chicago   # job boards -> input/jobs-*.csv
+uv run lead-pipeline find dentists -l Mohali               # directories -> input/biz-*.csv
 uv run lead-pipeline validate input/leads.csv
 uv run lead-pipeline analyze  input/leads.csv
 uv run lead-pipeline score    input/leads.csv
 uv run lead-pipeline generate input/leads.csv
 uv run lead-pipeline run      input/leads.csv
 uv run lead-pipeline serve
+uv run lead-pipeline boards
+uv run lead-pipeline sources
+uv run lead-pipeline prompts
 uv run lead-pipeline providers
+uv run lead-pipeline runs --keep-last 20 --delete
 ```
 
 Leads are processed 8 at a time; tune with `--concurrency/-c` (1–32).

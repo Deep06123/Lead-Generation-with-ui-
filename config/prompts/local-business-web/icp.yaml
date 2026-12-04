@@ -1,0 +1,40 @@
+industries:
+  - dental, medical and specialist clinics
+  - law firms and legal practices
+  - real estate, property management and mortgage broking
+  - home services and trades
+  - fitness, wellness and beauty
+  - education, coaching and childcare
+  - events, photography and hospitality venues
+  - interior design, architecture and showrooms
+  - veterinary and diagnostic services
+company_sizes:
+  min_employees: 1
+  max_employees: 60
+positive_signals:
+  - no website listed on the Google Maps profile
+  - the listed website is a Facebook, Instagram, Linktree or WhatsApp link
+  - the site is a dated template, not mobile friendly, or served without HTTPS
+  - a footer copyright year of 2020 or earlier, or visibly stale content
+  - 30 or more reviews and a rating of 4.0 or better
+  - a claimed listing with recent photos and a reachable phone number
+  - customers must book, enquire or schedule, but there is no booking flow online
+  - high value per customer, so one extra enquiry a week pays for the site
+  - competes locally against rivals who already rank and convert
+negative_signals:
+  - already runs a modern, fast, mobile-friendly site
+  - is itself a web, design, SEO, IT or marketing agency
+  - a chain or franchise outlet whose web presence is run by head office
+  - restaurants, cafes and food outlets that live on delivery and social platforms
+  - a street vendor or micro shop with no real budget
+  - a listing too sparse to confirm the business still trades
+products_to_pitch:
+  - a fast mobile-first website for a business that has none
+  - replacing a social-media-only presence with a site they own
+  - a rebuild of a dated, slow or non-responsive site
+  - online booking, appointment and enquiry flows
+  - Google Business Profile and local SEO alongside the build
+  - care plans: hosting, updates, content and performance
+scoring:
+  high: 65
+  medium: 45

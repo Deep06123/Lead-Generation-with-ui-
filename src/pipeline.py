@@ -21,6 +21,7 @@ from src.models import Lead, ProcessedLead
 from src.promptsets import PromptSet, default_set
 from src.scorer import score_lead
 from src.settings import Settings
+from src.sitecheck import is_social_only
 from src.summarizer import summarize_company
 from src.website import WebsiteClient
 
@@ -72,9 +73,23 @@ def _process_one(
         return item
 
     try:
-        logger.info("Fetching homepage for {}", lead.company)
-        homepage = websites.fetch(str(lead.website))
-        emit("fetched", homepage.url)
+        homepage = None
+        if lead.researchable and is_social_only(str(lead.website)):
+            # Their "website" is a Facebook or Linktree page. Fetching it would
+            # read a platform's chrome as though it were their own site, and
+            # the gap it reveals is the pitch.
+            logger.info("{} lists a social page, not a website", lead.company)
+            emit("fetched", "")
+        elif lead.researchable:
+            logger.info("Fetching homepage for {}", lead.company)
+            homepage = websites.fetch(str(lead.website))
+            item.signals = homepage.signals
+            emit("fetched", homepage.url)
+        else:
+            # Nothing to fetch, and that is the point: a business with no site
+            # is the lead. summarize_company() reads its listing instead.
+            logger.info("No website for {} — summarising from its listing", lead.company)
+            emit("fetched", "")
 
         logger.info("Summarising {}", lead.company)
         item.summary = summarize_company(llm, prompts / "summary.md", lead, homepage)
@@ -87,9 +102,7 @@ def _process_one(
 
         if include_email and item.score:
             logger.info("Generating email for {}", lead.company)
-            item.email = generate_email(
-                llm, prompts / "email.md", lead, item.summary, item.score
-            )
+            item.email = generate_email(llm, prompts / "email.md", lead, item.summary, item.score)
             emit("emailed", item.email)
             logger.success("Generated email for {}", lead.company)
     except Exception as exc:

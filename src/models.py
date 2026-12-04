@@ -8,7 +8,10 @@ from pydantic import (
     Field,
     HttpUrl,
     field_validator,
+    model_validator,
 )
+
+from src.sitecheck import SiteSignals
 
 
 class Priority(StrEnum):
@@ -18,16 +21,54 @@ class Priority(StrEnum):
 
 
 class Lead(BaseModel):
+    """One prospect, however we found them.
+
+    Website and email are both optional, because the two best sources do not
+    supply them. A job ad often names a company with no linkable site; a
+    directory listing gives a phone and an address but never an email. A lead
+    is usable if we can either research it (a website) or reach it (an email
+    or a phone), so at least one of the three is required.
+    """
+
     company: str = Field(min_length=1)
-    website: HttpUrl
+    website: HttpUrl | None = None
     contact_name: str = Field(min_length=1)
     title: str = Field(min_length=1)
-    email: EmailStr
+    email: EmailStr | None = None
+    phone: str = ""
+    # What a directory said about them: category, rating, reviews, address.
+    # Stands in for the homepage when there is no site to read.
+    listing: str = ""
+    source: str = ""
 
-    @field_validator("company", "contact_name", "title", mode="before")
+    @field_validator("company", "contact_name", "title", "phone", "source", mode="before")
     @classmethod
     def strip_text(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("website", "email", mode="before")
+    @classmethod
+    def blank_is_missing(cls, value: object) -> object:
+        """An empty cell in a CSV means "not given", not "invalid"."""
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _reachable_or_researchable(self) -> "Lead":
+        if not (self.website or self.email or self.phone):
+            raise ValueError("no website, email address or phone number")
+        return self
+
+    @property
+    def channel(self) -> str:
+        """How this lead can actually be contacted."""
+        if self.email:
+            return "email"
+        return "phone" if self.phone else "none"
+
+    @property
+    def researchable(self) -> bool:
+        """Whether there is a homepage to read, or only a listing to go on."""
+        return self.website is not None
 
 
 class ValidationIssue(BaseModel):
@@ -44,6 +85,10 @@ class ValidationResult(BaseModel):
 class HomepageContent(BaseModel):
     url: str
     text: str
+    # Measured from the raw response: HTTPS, responsive viewport, load time,
+    # footer year, booking flow. None when the page was supplied without a
+    # check having been run over it.
+    signals: SiteSignals | None = None
 
 
 class CompanySummary(BaseModel):
@@ -106,6 +151,8 @@ class GeneratedEmail(BaseModel):
 
 class ProcessedLead(BaseModel):
     lead: Lead
+    # What the checks found on their current site, when there was one to check.
+    signals: SiteSignals | None = None
     summary: CompanySummary | None = None
     score: LeadScore | None = None
     email: GeneratedEmail | None = None

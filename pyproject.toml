@@ -23,6 +23,7 @@ dependencies = [
     "tenacity>=8.2",
     "typer>=0.12",
     "uvicorn[standard]>=0.30",
+    "python-jobspy>=1.5",
 ]
 
 [project.scripts]

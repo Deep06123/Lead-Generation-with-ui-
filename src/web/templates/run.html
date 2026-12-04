@@ -10,6 +10,9 @@
       &middot; limit {{ run.timeout_minutes }} min
       &middot; run {{ run.id }}
     </p>
+    {% if run.scrape_note %}
+      <p class="muted sm">Scraped: {{ run.scrape_note }}</p>
+    {% endif %}
     {% if run.source_note %}
       <p class="muted sm">Read as: {{ run.source_note }}</p>
     {% endif %}
@@ -37,10 +40,5 @@
 <div id="rows" data-poll="/runs/{{ run.id }}/rows">
   {% include "_rows.html" %}
 </div>
-
-<dialog id="detail" class="modal">
-  <button class="modal-x" type="button" data-close-modal aria-label="Close">&times;</button>
-  <div id="detail-body"></div>
-</dialog>
 
 {% endblock %}

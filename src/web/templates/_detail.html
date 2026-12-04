@@ -24,7 +24,14 @@
 <section class="d-block">
   <h3>Company</h3>
   <dl class="facts">
-    <dt>Website</dt><dd><a href="{{ row.website }}" target="_blank" rel="noopener">{{ row.website }}</a></dd>
+    <dt>Website</dt>
+    <dd>
+      {% if row.website %}
+        <a href="{{ row.website }}" target="_blank" rel="noopener">{{ row.website }}</a>
+      {% else %}
+        <span class="muted">none — this is why it is a lead</span>
+      {% endif %}
+    </dd>
     {% if row.industry %}<dt>Industry</dt><dd>{{ row.industry }}</dd>{% endif %}
     {% if row.business_focus %}<dt>Focus</dt><dd>{{ row.business_focus }}</dd>{% endif %}
     {% if row.opportunities %}<dt>Opportunities</dt><dd>{{ row.opportunities }}</dd>{% endif %}
@@ -39,10 +46,16 @@
 
   <div class="d-to">
     <span class="muted sm">To</span>
-    <code class="addr">{{ row.email }}</code>
-    <button class="copy" type="button" data-copy="{{ row.email }}">copy address</button>
-    {% if row.unverified_email %}
-      <span class="flag" title="Guessed from the company domain — confirm before sending">unverified</span>
+    {% if row.email %}
+      <code class="addr">{{ row.email }}</code>
+      <button class="copy" type="button" data-copy="{{ row.email }}">copy address</button>
+      {% if row.unverified_email %}
+        <span class="flag" title="Guessed from the company domain — confirm before sending">unverified</span>
+      {% endif %}
+    {% else %}
+      {# Map listings give a phone and no address. The draft is still worth
+         keeping — it just has to reach them some other way. #}
+      <span class="muted">no address{% if row.phone %} — call {{ row.phone }}{% endif %}</span>
     {% endif %}
   </div>
 
