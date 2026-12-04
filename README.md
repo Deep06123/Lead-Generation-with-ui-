@@ -6,11 +6,46 @@ Internal CLI pipeline that takes a lead list — an Apollo export, a job-board s
 
 ```bash
 uv sync
-copy .env.example .env
+cp .env.example .env        # Windows: copy .env.example .env
 ```
 
 Open `.env` and set the API key for whichever provider you want. Adjust `config/icp.yaml` and the
 prompt files to taste.
+
+### On a fresh machine
+
+`uv` is the only prerequisite — it fetches Python 3.12 itself, so there is nothing to install
+beforehand. On macOS:
+
+```bash
+xcode-select --install                          # git and compilers, if not already there
+curl -LsSf https://astral.sh/uv/install.sh | sh
+exec $SHELL -l                                  # reload PATH
+```
+
+Then clone and install:
+
+```bash
+git clone git@github.com:Deep06123/Lead-Generation-with-ui-.git
+cd Lead-Generation-with-ui-
+
+uv sync                                 # creates .venv, installs from uv.lock
+cp .env.example .env                    # then paste in your API keys
+uv run lead-pipeline providers          # confirms the active provider and key
+
+uv run pytest                           # verify
+uv run lead-pipeline serve              # dashboard, prints the URL
+```
+
+Two things to know:
+
+- **Secrets and data do not travel with the clone.** `.env`, `input/`, `output/`, `logs/` and
+  `uploads/` are all gitignored — copy them across by hand if you want them. `config/icp.yaml`
+  and the prompt files *are* tracked, so your ICP and prompt tuning comes over.
+- **Don't copy `vendor/` between machines.** The Google Maps scraper binary is
+  platform-specific; `uv run lead-pipeline scraper install` fetches the right build for the
+  machine it runs on. Likewise the Playwright browser (~400 MB, into `~/.cache/ms-playwright`)
+  downloads itself on first use — there is no separate install step.
 
 ## LLM provider
 
