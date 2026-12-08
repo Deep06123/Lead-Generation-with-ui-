@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Find work — Lead Pipeline{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Find work</h1>
+  <p class="lede">
+    Everything else here finds people to sell to. This finds long-term freelance contracts
+    on LinkedIn that match <em>your</em> profile — scored by rules, not by a model, so a
+    search costs nothing but requests.
+  </p>
+</section>
+
+{% if error %}<p class="banner banner-error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="banner banner-ok">{{ notice }}</p>{% endif %}
+
+{% if active %}
+  <p class="banner banner-work">
+    A {{ active.kind }} job is running — <a href="/gigs/job/{{ active.id }}">{{ active.label }}</a>.
+    LinkedIn rate-limits by IP, so only one runs at a time.
+  </p>
+{% endif %}
+
+<div class="giglayout">
+
+  {# ---- profiles ---------------------------------------------------- #}
+  <section class="panel">
+    <h2>Profiles</h2>
+    <p class="muted sm">
+      A profile is who you are, in the vocabulary job adverts use: search terms, weighted
+      skills, and what disqualifies a posting. It is the only thing that decides what scores well.
+    </p>
+
+    <div class="proflist">
+      {% for p in profiles %}
+        <article class="profcard {% if chosen and p.name == chosen.name %}profcard-on{% endif %}">
+          <div>
+            <strong>{{ p.label }}</strong>
+            {% if chosen and p.name == chosen.name %}<span class="gigtag gigtag-on">selected</span>{% endif %}
+            {% if not p.usable %}<span class="gigtag gigtag-bad">broken</span>{% endif %}
+            <p class="muted sm">{{ p.describe() }}</p>
+            <p class="muted sm"><code>config/{{ p.name }}.yaml</code></p>
+          </div>
+          <div class="profcard-actions">
+            {% if p.usable and not (chosen and p.name == chosen.name) %}
+              <a class="btn btn-sm" href="/gigs?profile={{ p.name }}">Use</a>
+            {% endif %}
+            <a class="btn btn-sm" href="/gigs/profile/{{ p.name }}">Edit</a>
+            <form method="post" action="/gigs/profile/{{ p.name }}/delete"
+                  data-confirm="Delete the profile '{{ p.name }}'? This cannot be undone.">
+              <button class="btn btn-sm btn-danger" type="submit">Delete</button>
+            </form>
+          </div>
+        </article>
+      {% else %}
+        <p class="muted">No profiles yet. Build one from a CV below.</p>
+      {% endfor %}
+    </div>
+
+    <h3>New profile from a CV</h3>
+    <p class="muted sm">
+      A PDF, Word file, plain text, or a public profile URL. One model call translates it
+      into search terms and weighted skills — read the result before you spend a run on it.
+    </p>
+    {% if not has_api_key %}
+      <p class="banner banner-warn sm">
+        {{ key_env }} is not set, so a CV cannot be read. Searching still works — it uses no model.
+      </p>
+    {% endif %}
+    <form method="post" action="/gigs/profile" enctype="multipart/form-data" class="profform">
+      <label class="opt">
+        <span class="opt-label">CV file</span>
+        <input type="file" name="cv" accept=".pdf,.docx,.txt,.md">
+        <span class="opt-hint">.pdf, .docx, .txt or .md — a scanned PDF has no text to read</span>
+      </label>
+      <label class="opt">
+        <span class="opt-label">…or a profile URL</span>
+        <input type="url" name="url" placeholder="https://www.toptal.com/developers/resume/…">
+        <span class="opt-hint">Must be public — a login-walled page returns nothing</span>
+      </label>
+      <button class="btn btn-primary" type="submit" {% if not has_api_key %}disabled{% endif %}>
+        Build profile
+      </button>
+      <span class="muted sm">Uses {{ llm }}</span>
+    </form>
+  </section>
+
+  {# ---- the search --------------------------------------------------- #}
+  <section class="panel">
+    <h2>Search LinkedIn</h2>
+    {% if not chosen %}
+      <p class="muted">Pick or build a profile first — there is nothing to match against.</p>
+    {% else %}
+      <p class="muted sm">
+        Searching <strong>{{ chosen.label }}</strong> — {{ chosen.describe() }}.
+        Blank fields use the profile's own values.
+      </p>
+
+      <form method="post" action="/gigs/search" class="gigform">
+        <input type="hidden" name="profile" value="{{ chosen.name }}">
+
+        <label class="opt opt-wide">
+          <span class="opt-label">Search terms</span>
+          <input type="text" name="terms" placeholder="leave blank to use the profile's">
+          <span class="opt-hint">Comma-separated. Each term costs its own requests.</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Locations</span>
+          <input type="text" name="locations" placeholder="India, United States">
+          <span class="opt-hint">Multiplies the searches — one per term, per location</span>
+        </label>
+
+        <label class="opt opt-check">
+          <input type="checkbox" name="anywhere" value="1">
+          <span>Anywhere (no location filter)</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Results per search</span>
+          <input type="number" name="results_per_term" value="50" min="10" max="200" step="10">
+          <span class="opt-hint">LinkedIn pages at 10; expect a 429 past the first page</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Posted within (hours)</span>
+          <input type="number" name="hours_old" value="0" min="0">
+          <span class="opt-hint">0 = any age. 24 makes this a daily check.</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Max descriptions</span>
+          <input type="number" name="max_details" value="60" min="0" max="400">
+          <span class="opt-hint">The rate-limited requests. Spent on the best titles first.</span>
+        </label>
+
+        <label class="opt">
+          <span class="opt-label">Parallel fetches</span>
+          <input type="number" name="detail_workers" value="4" min="1" max="8">
+          <span class="opt-hint">Lower this if everything comes back throttled</span>
+        </label>
+
+        <label class="opt opt-check">
+          <input type="checkbox" name="refresh_cache" value="1">
+          <span>Ignore cached descriptions</span>
+        </label>
+
+        <label class="opt opt-check">
+          <input type="checkbox" name="new_only" value="1" checked>
+          <span>Only show new gigs</span>
+          <span class="opt-hint">
+            Hides anything an earlier run in output/ already listed, matched on
+            company and title so a repeat counts across boards.
+          </span>
+        </label>
+
+        <label class="opt opt-wide">
+          <span class="opt-label">Proxies</span>
+          <input type="text" name="proxies"
+                 placeholder="{% if configured_proxies %}using the {{ configured_proxies }} from SCRAPE_PROXIES{% else %}http://user:pass@host:8080{% endif %}">
+          <span class="opt-hint">
+            LinkedIn blocks datacentre IPs. Without one, expect throttling.
+          </span>
+        </label>
+
+        <div class="gigform-go">
+          <button class="btn btn-primary" type="submit" {% if active %}disabled{% endif %}>
+            {% if active %}A job is already running{% else %}Search LinkedIn{% endif %}
+          </button>
+          <span class="muted sm">
+            About {{ estimate }} LinkedIn requests at these defaults — roughly
+            {{ (estimate / 16) | round | int }} minutes. No model is used.
+          </span>
+        </div>
+      </form>
+    {% endif %}
+  </section>
+</div>
+
+{# ---- history --------------------------------------------------------- #}
+{% if jobs %}
+  <section class="panel">
+    <h2>Recent jobs</h2>
+    <table class="gigtable">
+      <thead>
+        <tr><th>When</th><th>Kind</th><th>What</th><th>Status</th><th>Result</th></tr>
+      </thead>
+      <tbody>
+        {% for j in jobs %}
+          <tr>
+            <td class="nowrap">{{ j.started.strftime("%H:%M") }}</td>
+            <td>{{ j.kind }}</td>
+            <td><a href="/gigs/job/{{ j.id }}">{{ j.label|truncate(70) }}</a></td>
+            <td>
+              <span class="pill pill-{{ j.status }}">{{ j.status }}</span>
+              <span class="muted sm">{{ j.elapsed }}</span>
+            </td>
+            <td class="muted sm">{{ j.error or j.summary or j.note }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endif %}
+
+{% endblock %}

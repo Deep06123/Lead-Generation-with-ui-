@@ -1,0 +1,235 @@
+# Who is looking for work, and what counts as a good contract for them.
+#
+# Built from the Toptal profile at
+# https://www.toptal.com/developers/resume/rahul-choudhary2
+#
+# `src.gigs` reads this file. Everything here is scoring input: the search
+# terms decide what LinkedIn is asked for, the skills decide how well a
+# posting matches, and the signal lists decide whether the engagement is the
+# multi-month kind worth winning.
+
+name: Rahul Choudhary
+headline: Senior Back-end and AI Engineer
+location: Chandigarh, India
+
+# Searches to run on LinkedIn, one request each. Keep this list tight: terms
+# that overlap heavily cost a request apiece and return the same postings,
+# which the deduper then throws away. Ordered roughly by expected yield.
+search_terms:
+  - freelance backend engineer
+  - contract python engineer
+  - contract AI engineer
+  - freelance LLM engineer
+  - contract machine learning engineer
+  - freelance data engineer
+  - contract fastapi developer
+  - RAG engineer contract
+  - LangChain contract developer
+  - contract django developer
+  - fractional AI engineer
+  - AI consultant contract
+  # Added for reach. The scorer, not the search, decides what survives, so a
+  # term that returns mostly noise costs a request and nothing else — but a
+  # term never searched costs every contract only it would have found.
+  - contract generative AI developer
+  - freelance python developer remote
+  - contract backend developer remote
+  - AI engineer contract remote
+  - contract LLM application developer
+  - freelance agentic AI developer
+  - contract AI automation engineer
+  - python consultant freelance
+  - contract prompt engineer
+  - freelance MLOps engineer
+  - contract API developer python
+  - AI integration contractor
+
+# What the profile can actually do, and how much each is worth in the match
+# score. Weight is relative, not a percentage — the total is normalised.
+# Aliases on the right are matched case-insensitively against the posting's
+# title and description, as whole words.
+skills:
+  python: {weight: 10, aliases: [python, python3]}
+  ai_llm:
+    weight: 10
+    # Bare "ai" and "ml" are matched as whole words only, so "AI Engineer"
+    # counts and "Air Liquide" does not.
+    aliases: [ai, ml, llm, llms, genai, "generative ai", "large language model",
+              "machine learning", openai, anthropic, claude, gpt-4, gpt-5,
+              gemini, bedrock]
+  rag:
+    weight: 9
+    aliases: [rag, "retrieval augmented", "retrieval-augmented", "vector database",
+              pinecone, weaviate, qdrant, chroma, pgvector, embeddings]
+  agentic:
+    weight: 9
+    aliases: [agentic, "ai agent", "ai agents", langgraph, langchain, llamaindex,
+              "multi-agent", "tool calling", mcp]
+  backend:
+    weight: 8
+    aliases: [backend, "back-end", "back end", api, apis, rest, graphql, microservice,
+              microservices, "system design", "distributed systems"]
+  frameworks:
+    weight: 7
+    aliases: [fastapi, django, flask, celery, sqlalchemy, pydantic]
+  data_pipelines:
+    weight: 7
+    aliases: ["data pipeline", "data pipelines", etl, elt, airflow, kafka, spark,
+              streaming, "real-time data", dbt]
+  cloud:
+    weight: 6
+    aliases: [aws, azure, gcp, "google cloud", lambda, ecs, eks, s3, sagemaker]
+  devops:
+    weight: 5
+    aliases: [docker, kubernetes, k8s, terraform, "ci/cd", github actions]
+  databases:
+    weight: 5
+    aliases: [postgres, postgresql, mongodb, mysql, redis, dynamodb, redshift,
+              snowflake, bigquery]
+  scraping:
+    weight: 4
+    aliases: [scraping, "web scraping", crawler, crawling, playwright, selenium]
+  other_languages:
+    weight: 3
+    aliases: [javascript, typescript, node, "c++", java, go, golang]
+
+# A posting must show at least one of these to be worth a detail fetch at all.
+# Checked against the title first, then the description.
+must_match_any:
+  - python
+  - ai_llm
+  - rag
+  - agentic
+  - backend
+  - frameworks
+  - data_pipelines
+
+# Phrases that say the engagement is long. Weight is added to the duration
+# score; the biggest single match wins, they do not stack.
+long_term_signals:
+  "long-term": 30
+  "long term": 30
+  "ongoing": 24
+  "ongoing basis": 30
+  "multi-year": 30
+  "multi year": 30
+  "extendable": 26
+  "extension": 22
+  "renewable": 26
+  "possibility of extension": 30
+  "with potential to extend": 30
+  "contract to hire": 26
+  "contract-to-hire": 26
+  "c2h": 20
+  "retainer": 28
+  "indefinite": 26
+  "open-ended": 24
+  "initial 6 months": 28
+  "12 months": 30
+  "6+ months": 30
+  "part-time ongoing": 24
+
+# Phrases that say it is the wrong shape of work, whatever else it matches.
+# Each subtracts from the score; a posting that goes below the floor is
+# dropped rather than ranked.
+negative_signals:
+  "w2 only": 25
+  "must be onsite": 20
+  "must be on-site": 20
+  "onsite only": 20
+  "on-site only": 20
+  "no remote": 25
+  "one-off": 25
+  "one off project": 25
+  "short-term": 18
+  "short term": 18
+  "quick fix": 25
+  "small task": 25
+  "unpaid": 40
+  "equity only": 40
+  "equity-only": 40
+  "internship": 35
+  "intern ": 25
+  "fresher": 30
+  "entry level": 25
+  "entry-level": 25
+  "junior": 20
+  "no agencies": 5
+  "us citizens only": 30
+  "security clearance": 35
+  "must be located in": 10
+
+# Titles that are never this profile's work, however well the body matches.
+# Checked against the title only, as WHOLE WORDS — so "intern" no longer
+# takes "Internal Platform Engineer" and "International" with it, and "sales"
+# leaves "Salesforce" alone. Anything that needs the old reach has to be
+# spelled out, which is why the plurals and the -ship are listed.
+title_blocklist:
+  - recruiter
+  - recruiters
+  - recruiting
+  - talent acquisition
+  - sales
+  - sales engineer
+  - account executive
+  - business development
+  - marketing
+  - designer
+  - frontend only
+  - wordpress
+  - qa tester
+  - manual testing
+  - support engineer
+  - teacher
+  - tutor
+  - intern
+  - interns
+  - internship
+  - trainee
+  - apprentice
+  # Roles that match the skill words without being this profile's work. Every
+  # one of these scored above 90 on the 07 Dec run: a full description names
+  # Python, RAG and AWS whether the job writes the code or manages the people
+  # who do. The title is the only place the difference is stated.
+  - product manager
+  - program manager
+  - project manager
+  - fellow
+  - fellowship
+  - data scientist
+  - full stack       # also catches "Full-Stack" and "full_stack"
+  - frontend
+  - front end
+  - sdet
+  - test engineer
+  - solutions architect
+  - presales
+  - scrum master
+
+# Where the work can be. An empty `locations` list means "anywhere, remote".
+# These are passed to LinkedIn one at a time, so each one multiplies the
+# number of requests — keep it to the markets that actually hire remote.
+locations:
+  - ""  # no location filter; relies on --remote
+  - India
+  - United States
+  - United Kingdom
+  # Markets that hire remote contractors across timezones. Each one multiplies
+  # the request count, so drop any that stop earning their place in the
+  # "Where they came from" line of the report.
+  - Canada
+  - Germany
+  - Netherlands
+  - Australia
+  - United Arab Emirates
+  - Singapore
+
+# A posting scoring below this is written to the report but not to the CSV.
+#
+# Raised from 45 to 65 on 07 Dec 2026. 45 was calibrated when most postings
+# were scored on their title alone and capped at 55; once every board started
+# returning full descriptions the median score moved to 67, so the old floor
+# kept 630 of 1,597 postings and called a third of them "weak" in their own
+# verdict column. 65 sits just above that median and agrees with the
+# strong/worth-a-look bands instead of contradicting them.
+min_score: 65

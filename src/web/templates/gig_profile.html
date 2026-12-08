@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}{{ entry.label }} — Find work{% endblock %}
+{% block content %}
+
+<section class="runhead">
+  <div>
+    <h1>{{ entry.label }}</h1>
+    <p class="muted sm">
+      <a href="/gigs">&larr; Find work</a> · <code>config/{{ entry.name }}.yaml</code>
+    </p>
+  </div>
+  {% if entry.usable %}
+    <a class="btn btn-primary" href="/gigs?profile={{ entry.name }}">Search with this</a>
+  {% endif %}
+</section>
+
+{% if error %}<p class="banner banner-error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="banner banner-ok">{{ notice }}</p>{% endif %}
+{% if not entry.usable %}
+  <p class="banner banner-error">This profile does not load: {{ entry.error }}</p>
+{% endif %}
+
+<form method="post" action="/gigs/profile/{{ entry.name }}/save" class="editor">
+  <div class="editor-head">
+    <strong>What each part does</strong>
+    <ul class="muted sm tight">
+      <li><code>search_terms</code> — what LinkedIn is asked. Each term costs its own
+        requests, so overlapping terms are waste, not thoroughness.</li>
+      <li><code>skills</code> — the match score, out of 45. <code>aliases</code> are matched
+        as whole words against the posting; keep them specific, since an alias like
+        <code>data</code> makes everything look like a fit.</li>
+      <li><code>must_match_any</code> — a posting hitting none of these is dropped however
+        well it scores. Use only keys that exist in <code>skills</code>.</li>
+      <li><code>long_term_signals</code> — phrases worth points, out of 30. This is what
+        separates a year-long contract from a week of work.</li>
+      <li><code>negative_signals</code> — points subtracted. <code>title_blocklist</code>
+        kills a posting outright, before it ever costs a description fetch.</li>
+      <li><code>min_score</code> — below this, a posting is not written to the CSV.</li>
+    </ul>
+  </div>
+
+  <textarea name="text" rows="30" spellcheck="false">{{ text }}</textarea>
+
+  <div class="d-actions">
+    <button class="btn btn-primary" type="submit">Save</button>
+    <a class="btn" href="/gigs">Done</a>
+    <span class="muted sm d-note">
+      Parsed before saving — a profile that would not load is rejected here rather than
+      twenty minutes into the run it breaks.
+    </span>
+  </div>
+</form>
+
+{% endblock %}

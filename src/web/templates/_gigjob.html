@@ -1,0 +1,113 @@
+{# Polled fragment: progress while it runs, the leads when it is done.
+   data-status stops app.js polling once the job reaches a resting state. #}
+<div data-status="{{ 'complete' if job.status in ('complete', 'error') else 'running' }}">
+
+<p class="muted sm">{{ job.label }}</p>
+
+{% if job.status == "error" %}
+  <p class="banner banner-error">{{ job.error }}</p>
+  {% if "no postings" in job.error %}
+    <p class="muted sm">
+      LinkedIn blocks datacentre IPs hard. Add a proxy, or try fewer terms.
+    </p>
+  {% endif %}
+
+{% elif job.running %}
+  <div class="gigprogress">
+    <div class="bar"><span style="width: {{ job.percent }}%"></span></div>
+    <p>
+      <strong>{{ job.stage or "starting" }}</strong>
+      {% if job.total %}<span class="muted">{{ job.done }} / {{ job.total }}</span>{% endif %}
+      <span class="muted sm">· {{ job.elapsed }}</span>
+    </p>
+    <p class="muted">{{ job.note or "waiting for LinkedIn…" }}</p>
+  </div>
+  <p class="muted sm">
+    {% if job.kind == "search" %}
+      Safe to leave — the run keeps going and writes its files when it finishes.
+    {% else %}
+      One model call. This should take seconds.
+    {% endif %}
+  </p>
+
+{% elif job.kind == "profile" %}
+  <p class="banner banner-ok">{{ job.summary }}</p>
+  <p>
+    <a class="btn btn-primary" href="/gigs/profile/{{ job.profile_name }}">Read it</a>
+    <a class="btn" href="/gigs?profile={{ job.profile_name }}">Search with it</a>
+  </p>
+  <p class="muted sm">
+    It is a first draft. Check the search terms and skill weights before spending a run on them.
+  </p>
+
+{% else %}
+  <p class="banner banner-ok">{{ job.summary }} · took {{ job.elapsed }}</p>
+
+  {% for problem in job.problems %}
+    <p class="banner banner-warn sm">{{ problem }}</p>
+  {% endfor %}
+
+  {% if job.csv_name %}
+    <p class="d-actions">
+      <a class="btn btn-sm" href="/output/file/{{ job.csv_name }}">Download CSV</a>
+      <a class="btn btn-sm" href="/output/file/{{ job.report_name }}">Download shortlist</a>
+      <span class="muted sm">
+        The CSV has company, title and job_url — run it through the pipeline to research
+        the hiring companies too.
+      </span>
+    </p>
+  {% endif %}
+
+  {% if job.compared_against %}
+    <p class="muted sm">
+      Compared against {{ job.compared_against }} earlier run{{ "" if job.compared_against == 1 else "s" }}:
+      {{ job.already_seen }} posting{{ "" if job.already_seen == 1 else "s" }} already reported and hidden.
+    </p>
+  {% endif %}
+
+  {% if not job.leads %}
+    <p class="muted">
+      {% if job.compared_against and job.already_seen %}
+        Nothing new this time — every posting found was already on an earlier shortlist.
+        Widen <code>search_terms</code>, or untick "Only show new gigs" to see them again.
+      {% else %}
+        Nothing cleared the profile's score floor. Lower <code>min_score</code>, or widen
+        <code>search_terms</code>.
+      {% endif %}
+    </p>
+  {% else %}
+    <p class="muted sm">
+      {{ job.leads|length }} {{ "new " if job.compared_against }}lead{{ "" if job.leads|length == 1 else "s" }}, {{ job.strong }} strong.
+    </p>
+    <div class="gigleads">
+      {% for lead in job.leads %}
+        <article class="gigcard gigcard-{{ lead.verdict|replace(' ', '-') }}">
+          <div class="gigcard-score">
+            <strong>{{ lead.score }}</strong>
+            <span class="muted sm">{{ lead.verdict }}</span>
+          </div>
+          <div class="gigcard-main">
+            <h3><a href="{{ lead.url }}" target="_blank" rel="noopener">{{ lead.title }}</a></h3>
+            <p class="muted sm">
+              {{ lead.company }}
+              {% if lead.location %}· {{ lead.location }}{% endif %}
+              {% if lead.months %}· {{ lead.months }} months{% else %}· term unstated{% endif %}
+              {% if lead.employment_type %}· {{ lead.employment_type }}{% endif %}
+            </p>
+            {% if lead.skills %}
+              <p class="chips">
+                {% for skill in lead.skills %}<span class="chip">{{ skill }}</span>{% endfor %}
+              </p>
+            {% endif %}
+            <p class="muted sm">{{ lead.evidence|join("; ") }}</p>
+            {% if lead.concerns %}
+              <p class="warn sm">Watch out: {{ lead.concerns|join("; ") }}</p>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endif %}
+
+</div>
