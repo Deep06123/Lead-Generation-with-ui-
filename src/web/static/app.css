@@ -834,3 +834,137 @@ label.fname { cursor: pointer; }
   .savedcard { flex-wrap: wrap; }
   .savedcard-actions { flex-direction: row; width: 100%; }
 }
+
+/* find work ---------------------------------------------------------- */
+
+.panel {
+  padding: 18px 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-bottom: 20px;
+}
+.panel h2 { margin: 0 0 6px; font-size: 16px; }
+.panel h3 { margin: 22px 0 4px; font-size: 14px; }
+
+/* Two columns on a wide screen: profiles on the left, the search on the
+   right. They are read in that order, and on a narrow screen that is also
+   the order they stack in. */
+.giglayout { display: grid; gap: 20px; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+.giglayout > .panel { margin-bottom: 0; }
+@media (max-width: 900px) { .giglayout { grid-template-columns: 1fr; } }
+
+.banner-work { border-color: var(--accent); color: var(--accent); }
+
+.gigtag {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  vertical-align: middle;
+}
+.gigtag-on  { border-color: var(--ready);  color: var(--ready); }
+.gigtag-bad { border-color: var(--failed); color: var(--failed); }
+
+.proflist { display: grid; gap: 8px; margin-top: 10px; }
+.profcard {
+  display: flex; align-items: flex-start; gap: 14px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.profcard-on { border-color: var(--accent); }
+.profcard > div:first-child { flex: 1 1 auto; min-width: 0; }
+.profcard p { margin: 2px 0 0; }
+.profcard-actions { display: flex; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; }
+.profcard-actions form { margin: 0; }
+
+.profform, .gigform { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
+.profform { margin-top: 10px; }
+.gigform { margin-top: 12px; }
+.opt-check { flex: 0 0 auto; flex-direction: row; align-items: center; gap: 7px; font-size: 13px; }
+.opt-check input { accent-color: var(--accent); width: 15px; height: 15px; }
+.gigform-go { flex: 1 1 100%; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+
+/* progress ----------------------------------------------------------- */
+
+.gigprogress { margin: 18px 0; }
+.gigprogress .bar {
+  display: block;
+  height: 4px;
+  background: var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.gigprogress .bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width .4s ease;
+}
+.gigprogress p { margin: 8px 0 0; }
+
+/* leads -------------------------------------------------------------- */
+
+.gigleads { display: grid; gap: 10px; margin-top: 14px; }
+.gigcard {
+  display: flex; gap: 16px;
+  padding: 13px 15px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--skip);
+  border-radius: 8px;
+}
+.gigcard-strong { border-left-color: var(--ready); }
+.gigcard-worth-a-look { border-left-color: var(--review); }
+.gigcard-score { flex: 0 0 52px; text-align: center; }
+.gigcard-score strong { display: block; font-size: 21px; line-height: 1.1; }
+.gigcard-strong .gigcard-score strong { color: var(--ready); }
+.gigcard-worth-a-look .gigcard-score strong { color: var(--review); }
+.gigcard-main { flex: 1 1 auto; min-width: 0; }
+.gigcard-main h3 { margin: 0 0 3px; font-size: 15px; }
+.gigcard-main h3 a { color: var(--ink); text-decoration: none; }
+.gigcard-main h3 a:hover { color: var(--accent); text-decoration: underline; }
+.gigcard-main p { margin: 3px 0 0; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip {
+  padding: 1px 7px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
+  border-radius: 999px;
+  font-size: 11.5px;
+}
+
+/* history ------------------------------------------------------------ */
+
+.gigtable { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.gigtable th, .gigtable td {
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.gigtable th { font-size: 12px; color: var(--muted); font-weight: 600; }
+.nowrap { white-space: nowrap; }
+
+.pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  border: 1px solid var(--line);
+}
+.pill-complete { border-color: var(--ready);  color: var(--ready); }
+.pill-error    { border-color: var(--failed); color: var(--failed); }
+.pill-running, .pill-queued { border-color: var(--accent); color: var(--accent); }
+
+ul.tight { margin: 6px 0 0; padding-left: 18px; }
+ul.tight li { margin-bottom: 3px; }
+
+@media (max-width: 680px) {
+  .profcard { flex-wrap: wrap; }
+  .gigcard { flex-wrap: wrap; gap: 8px; }
+  .gigcard-score { text-align: left; }
+}

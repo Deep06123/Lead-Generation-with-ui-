@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -17,6 +18,20 @@ from src.directory import (
 from src.directory import available as available_sources
 from src.directory import filename_for as directory_filename
 from src.directory import find as find_businesses
+from src.gigs import ALL_BOARDS as gigs_all_boards
+from src.gigs import DEFAULT_BOARDS as gigs_default_boards
+from src.gigs import (
+    DEFAULT_CACHE,
+    DEFAULT_PROFILE,
+    GigError,
+    load_profile,
+    parse_locations,
+    parse_terms,
+    previous_runs,
+    spec_from_profile,
+)
+from src.gigs import filename_for as gigs_filename
+from src.gigs import find as find_gigs
 from src.jobs import (
     ALL_BOARDS,
     DEFAULT_BOARDS,
@@ -28,7 +43,7 @@ from src.jobs import (
     supported_countries,
 )
 from src.jobs import scrape as scrape_jobs_to_csv
-from src.llm import PROVIDERS, resolve_provider
+from src.llm import PROVIDERS, create_client, resolve_provider
 from src.loader import load_table
 from src.models import Lead, LeadScore, ProcessedLead, ValidationResult
 from src.pipeline import DEFAULT_CONCURRENCY, DEFAULT_FILE_TIMEOUT_MINUTES, process_leads
@@ -38,6 +53,17 @@ from src.reporter import (
     write_review,
     write_scored_csv,
     write_validation_report,
+)
+from src.resume import (
+    PROFILE_PROMPT,
+    ResumeError,
+    build_profile,
+    preview,
+    read_source,
+    write_profile,
+)
+from src.resume import (
+    describe as describe_profile,
 )
 from src.scraperbin import ScraperBinaryError
 from src.settings import Settings, load_settings
@@ -363,6 +389,274 @@ def scrape(
         execute_pipeline(destination, concurrency, prompts, timeout)
     else:
         terminal.info(f"Score them with: lead-pipeline run {destination} --prompts {prompts}")
+
+
+@app.command(name="profile")
+def profile_command(
+    source: Annotated[
+        str,
+        typer.Argument(help="A CV (.pdf, .docx, .txt, .md) or a public profile URL."),
+    ],
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Where to write. Default: config/<name>.yaml"),
+    ] = None,
+    template: Annotated[
+        Path,
+        typer.Option("--template", help="Profile to copy the signal tables from."),
+    ] = DEFAULT_PROFILE,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the drafted profile without writing it.")
+    ] = False,
+    force: Annotated[
+        bool, typer.Option("--force", help="Overwrite the output file if it exists.")
+    ] = False,
+    run: Annotated[
+        bool, typer.Option("--run", help="Search LinkedIn with the new profile straight away.")
+    ] = False,
+) -> None:
+    """Build a `gigs` search profile from a CV. One LLM call; `gigs` itself uses none."""
+    settings = configure()
+    require_api_key(settings)
+
+    terminal.section("1. Reading the CV")
+    try:
+        text = read_source(source, settings.request_timeout, settings.user_agent)
+    except ResumeError as exc:
+        terminal.error(str(exc))
+        raise typer.Exit(code=1) from exc
+    terminal.info(f"{len(text):,} characters from {source}")
+
+    terminal.section("2. Drafting the search profile")
+    terminal.info(f"Model: {settings.describe_llm()}")
+    llm = create_client(
+        settings.llm_provider,
+        settings.llm_api_key or "",
+        settings.llm_model,
+        settings.llm_base_url,
+        settings.request_timeout,
+    )
+    try:
+        draft = build_profile(llm, settings.resolve(PROFILE_PROMPT), text)
+    except Exception as exc:
+        terminal.error(f"Could not draft a profile: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        llm.close()
+
+    if dry_run:
+        typer.echo(preview(draft))
+        return
+
+    default_name = f"profile-{_slugify(draft.name)}.yaml"
+    destination = output or settings.resolve(Path("config")) / default_name
+    if destination.exists() and not force:
+        terminal.error(f"{destination} already exists. Pass --force to overwrite it.")
+        raise typer.Exit(code=1)
+
+    try:
+        built = write_profile(draft, source, destination, settings.resolve(template))
+    except ResumeError as exc:
+        terminal.error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    terminal.success(f"{describe_profile(built)} -> {destination}")
+
+    table = Table(title="Skills, by weight")
+    for column in ("Weight", "Skill", "Matches on"):
+        table.add_column(column, overflow="fold")
+    for skill in sorted(draft.skills, key=lambda s: -s.weight):
+        table.add_row(str(skill.weight), skill.key, ", ".join(skill.aliases[:8]))
+    terminal.print_table(table)
+
+    terminal.info("Searches: " + "; ".join(draft.search_terms))
+    typer.echo(f"Read it, edit anything wrong, then: lead-pipeline gigs -p {destination}")
+
+    if run:
+        gigs(profile_path=destination)
+
+
+def _slugify(name: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return cleaned[:40] or "unnamed"
+
+
+@app.command()
+def gigs(
+    terms: Annotated[
+        str,
+        typer.Option("--terms", "-t", help="Comma list of searches. Default: the profile's."),
+    ] = "",
+    locations: Annotated[
+        str | None,
+        typer.Option(
+            "--locations",
+            help='Comma list of locations. Pass "" for no location filter. '
+            "Default: the profile's.",
+        ),
+    ] = None,
+    profile_path: Annotated[
+        Path, typer.Option("--profile", "-p", help="Profile YAML to match against.")
+    ] = DEFAULT_PROFILE,
+    boards: Annotated[
+        str,
+        typer.Option(
+            "--boards",
+            help="Comma list of job boards. Indeed and Google return descriptions "
+            "free; LinkedIn costs a request each. Default: linkedin,indeed,google.",
+        ),
+    ] = ",".join(gigs_default_boards),
+    results: Annotated[
+        int, typer.Option("--results", "-n", min=10, max=200, help="Postings per search.")
+    ] = 100,
+    hours_old: Annotated[
+        int, typer.Option("--hours-old", min=0, help="Only postings from the last N hours.")
+    ] = 0,
+    max_details: Annotated[
+        int,
+        typer.Option(
+            "--max-details",
+            min=0,
+            max=400,
+            help="Cap on LinkedIn description fetches — the rate-limited requests.",
+        ),
+    ] = 150,
+    detail_workers: Annotated[
+        int, typer.Option("--detail-workers", min=1, max=8, help="Parallel detail fetches.")
+    ] = 4,
+    new_only: Annotated[
+        bool,
+        typer.Option(
+            "--new-only/--all",
+            help="Hide postings already listed by an earlier run in output/. "
+            "Matched on company and title, so a repeat counts across boards.",
+        ),
+    ] = False,
+    seen: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--seen",
+            help="A specific earlier CSV to compare against. Repeat for several. "
+            "Implies --new-only. Default: every output/gigs-*.csv.",
+        ),
+    ] = None,
+    refresh: Annotated[
+        bool, typer.Option("--refresh", help="Ignore cached descriptions and refetch.")
+    ] = False,
+    proxy: Annotated[
+        list[str] | None,
+        typer.Option("--proxy", help="Proxy URL to rotate through. Repeat for several."),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Where to write. Default: output/gigs-<stamp>.csv"),
+    ] = None,
+) -> None:
+    """Find long-term freelance contracts across job boards that match your profile."""
+    settings = configure()
+    try:
+        profile = load_profile(settings.resolve(profile_path))
+    except GigError as exc:
+        terminal.error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    chosen_boards = parse_terms(boards)
+    if unknown := [b for b in chosen_boards if b not in gigs_all_boards]:
+        terminal.error(
+            f"unknown board(s): {', '.join(unknown)}. Known: {', '.join(gigs_all_boards)}"
+        )
+        raise typer.Exit(code=1)
+
+    spec = spec_from_profile(
+        profile,
+        terms=parse_terms(terms) or None,
+        locations=parse_locations(locations) if locations is not None else None,
+        boards=chosen_boards or None,
+        results_per_term=results,
+        hours_old=hours_old or None,
+        max_details=max_details,
+        detail_workers=detail_workers,
+        refresh_cache=refresh,
+        proxies=tuple(proxy or ()) or None,
+    ).falling_back_to(settings.scrape_proxies)
+
+    terminal.section(
+        f"Searching {', '.join(spec.boards)} for {profile.headline or 'your'} contracts"
+    )
+    terminal.info(spec.describe())
+    if spec.proxies and not proxy:
+        terminal.info(f"Using the {len(spec.proxies)} proxy/ies from SCRAPE_PROXIES.")
+
+    destination = output or settings.resolve(settings.output_dir) / gigs_filename()
+
+    # Naming files to compare against is a request to compare, so it turns the
+    # filter on by itself rather than silently doing nothing without --new-only.
+    compare_to: list[Path] = list(seen or ())
+    if not compare_to and new_only:
+        compare_to = previous_runs(settings.resolve(settings.output_dir), exclude=destination)
+    if compare_to:
+        terminal.info(
+            f"Hiding anything already listed in {len(compare_to)} earlier run(s): "
+            + ", ".join(p.name for p in compare_to[-4:])
+        )
+
+    try:
+        result, kept = find_gigs(
+            spec,
+            profile,
+            destination,
+            settings.resolve(DEFAULT_CACHE),
+            seen=compare_to,
+        )
+    except GigError as exc:
+        terminal.error(str(exc))
+        terminal.info("LinkedIn blocks datacentre IPs hard. Try --proxy, or fewer terms.")
+        raise typer.Exit(code=1) from exc
+
+    for line in result.problems():
+        terminal.warning(line)
+    if dropped := result.dropped_by_title:
+        worst = sorted(dropped.items(), key=lambda kv: -kv[1])[:4]
+        terminal.info(
+            "Title filter dropped " + ", ".join(f"{n} x '{word}'" for word, n in worst)
+        )
+
+    if result.already_seen:
+        terminal.info(
+            f"{result.already_seen} of {result.found} postings were already reported earlier "
+            f"— {result.found - result.already_seen} are new."
+        )
+
+    if not kept:
+        # "Nothing new" and "nothing good" need different answers, so they get
+        # different messages rather than one shrug covering both.
+        if result.already_seen == result.found:
+            terminal.warning(
+                f"No new postings — all {result.found} were already in earlier runs. "
+                "Widen search_terms, or pass --all to see them again."
+            )
+        else:
+            terminal.warning(
+                f"{result.found} postings, none above {profile.min_score} points. "
+                "Lower min_score in the profile, or widen search_terms."
+            )
+        raise typer.Exit(code=0)
+
+    table = Table(title=f"Top gigs ({result.kept} kept)")
+    for column in ("Score", "Title", "Company", "Term", "Why"):
+        table.add_column(column, overflow="fold")
+    for posting in kept[:15]:
+        table.add_row(
+            str(posting.score),
+            posting.title[:48],
+            posting.company[:28],
+            f"{posting.duration_months} mo" if posting.duration_months else "-",
+            "; ".join(posting.evidence)[:70],
+        )
+    terminal.print_table(table)
+
+    terminal.success(f"{result.summary()} -> {destination}")
+    typer.echo(f"Shortlist: {result.report_path}")
 
 
 @app.command()

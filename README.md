@@ -328,6 +328,109 @@ A `Lead` therefore needs a company name plus **at least one** of website, email 
 to research by, or one to reach them by. That is looser than it used to be: a lead with a
 website but no address now gets through, where before it was dropped.
 
+## Finding work for yourself
+
+Every other source in this project answers "who should I sell to?". `gigs` answers the
+opposite question — **which long-term freelance contracts on LinkedIn match my own profile?**
+
+```bash
+uv run lead-pipeline gigs                       # the whole profile -> output/gigs-*.csv + .md
+uv run lead-pipeline gigs -t "contract rag engineer" --locations ""
+```
+
+It reads `config/freelance-profile.yaml`: your search terms, your skills and what each is
+worth, the phrases that mean *long-term*, and the ones that mean *not this*. Edit that file
+rather than the code — it is the only thing that decides what scores well.
+
+### Building that profile from a CV
+
+Writing the profile by hand works for one person. For anyone else, point `profile` at a CV:
+
+```bash
+uv run lead-pipeline profile ~/cv.pdf                      # -> config/profile-<name>.yaml
+uv run lead-pipeline profile https://example.com/me --run  # draft it, then search with it
+uv run lead-pipeline profile ~/cv.docx --dry-run           # see the draft, write nothing
+```
+
+Reads `.pdf`, `.docx`, `.txt`, `.md` or a public URL, and makes **one** LLM call to translate
+it into a search profile. That translation is the whole point and it is the one job here that
+rules are bad at: a CV says "LangGraph, 3 years"; LinkedIn indexes "contract AI engineer". The
+model writes search terms in the board's vocabulary, groups skills with the aliases adverts
+actually use, and picks a title blocklist of the adjacent roles *you specifically* would be
+wrongly shown.
+
+What it is deliberately *not* asked for are the `long_term_signals` and `negative_signals`
+tables. Those describe what a good freelance contract looks like, not who you are — they are
+the same for everybody, so they are copied from the template rather than regenerated and
+quietly degraded per CV.
+
+The draft is written, then immediately loaded back through `load_profile` — a profile `gigs`
+cannot parse is worse than none, because the failure would otherwise surface inside a run that
+had already spent its requests. Two guards worth knowing about: a `must_match_any` key the
+model invented is dropped (it would reject every posting and read as "no work exists"), and an
+empty gate falls back to your heaviest skills rather than letting anything through.
+
+Read it before you spend 300 requests on it. It is a first draft, and a human who knows the
+market will beat it.
+
+Output is two files: a CSV ranked by score (with `company`, `title` and `job_url`, so
+`lead-pipeline run` can take it straight on if you want the hiring company researched too),
+and a `.md` shortlist grouped into **strong** and **worth a look**, each with the evidence
+behind its score and the link.
+
+### Why it is cheap
+
+The expensive request is the description page — one per posting, rate-limited, and the first
+thing that gets you blocked. So almost none of them happen:
+
+| Stage | What it costs | What it saves |
+| --- | --- | --- |
+| Search | 1 request per 10 results, per (term, location) | — |
+| Dedupe | free | overlapping terms return the same postings; a 12-term run collapses 40–60% |
+| Title filter | free | recruiters, interns, WordPress and frontend-only never cost a fetch |
+| Budget | `--max-details` (default 60) | the budget goes to the best titles first, not the first 60 found |
+| Cache | free | `.cache/linkedin-descriptions.json`, 14 days — tomorrow's run re-reads today's postings for nothing |
+| Scoring | free | pure text rules. No LLM, no API key, no per-lead cost |
+
+A posting whose description could not be fetched is still scored on its title, capped at 55 so
+it ranks below anything that was actually read — and the report says so rather than quietly
+treating the silence as a "no".
+
+Two LinkedIn facts worth knowing. JobSpy's LinkedIn scraper **ignores `is_remote` and
+`job_type`**, so contract-ness and remote-ness are decided here, from the posting's own words —
+which is why the search terms carry "freelance" and "contract" themselves. And LinkedIn
+rate-limits search pagination hard from a datacentre IP: expect `429` after the first page of
+each term, which costs you depth, not the run. `--proxy` (or `SCRAPE_PROXIES`) fixes it.
+
+```bash
+uv run lead-pipeline gigs --max-details 120 --proxy http://user:pass@host:8080
+uv run lead-pipeline gigs --hours-old 48      # only what was posted since the last run
+uv run lead-pipeline gigs --refresh           # ignore the cache and refetch
+```
+
+### In the dashboard
+
+All of it is on the **Find work** tab (`lead-pipeline serve` → `/gigs`), which is a separate
+section rather than part of the run flow — a gig search has no upload, no LLM and no drafts,
+so it would have had to be bent badly to fit.
+
+- **Profiles** — every profile in `config/` that loads, with the selected one marked. Upload a
+  CV or paste a URL to build a new one; **Edit** opens the YAML with a note on what each
+  section does. A broken edit is rejected and the file left untouched, so a typo cannot
+  survive to break a run twenty minutes in. The shipped template cannot be deleted — every
+  generated profile copies its signal tables from it.
+- **Search** — every CLI flag as a field. Blank means "use the profile's own". The button
+  shows the estimated request count and runtime before you press it.
+- **Live progress** — the job page polls a fragment: which search it is on, how many
+  descriptions are read, and whether LinkedIn has started throttling. Safe to close; the run
+  keeps going and writes its files.
+- **Results** — leads as cards, ranked, colour-coded strong / worth-a-look, each with its
+  matched skills, the evidence behind its score, and any concerns, plus links to the CSV and
+  shortlist.
+
+One job runs at a time, on purpose. LinkedIn rate-limits by IP, so a second concurrent search
+would not finish sooner — it would make the first one worse.
+
 ## Dashboard
 
 ```bash
@@ -335,6 +438,9 @@ uv run lead-pipeline serve
 ```
 
 Prints a URL. Open it, upload a CSV or Excel file, and watch the run fill in live:
+
+Four sections in the header: **Runs** (lead processing), **Saved** (the shortlist),
+**Find work** (freelance gigs — see above), and **Prompt sets**.
 
 - **Cards** — Uploaded / Ready / Review / Skip / Failed, using the thresholds in `config/icp.yaml`
   (`scoring.high`, `scoring.medium`). Edit that file to move the bar; no code change needed.
@@ -359,6 +465,8 @@ Nothing is sent. There is no SMTP anywhere in the project: you copy the draft an
 ```bash
 uv run lead-pipeline scrape "react developer" -l Chicago   # job boards -> input/jobs-*.csv
 uv run lead-pipeline find dentists -l Mohali               # directories -> input/biz-*.csv
+uv run lead-pipeline profile ~/cv.pdf                      # a CV -> config/profile-*.yaml
+uv run lead-pipeline gigs                                  # freelance work for you -> output/gigs-*
 uv run lead-pipeline validate input/leads.csv
 uv run lead-pipeline analyze  input/leads.csv
 uv run lead-pipeline score    input/leads.csv

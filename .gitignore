@@ -25,6 +25,9 @@ htmlcov/
 # Crawl4AI runtime cache
 .crawl4ai/
 
+# Cached LinkedIn job descriptions (src.gigs)
+.cache/
+
 # Generated data — reports and logs are run artifacts, not source
 output/*
 !output/.gitkeep

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ job.label|truncate(50) }} — Find work{% endblock %}
+{% block content %}
+
+<section class="runhead">
+  <div>
+    <h1>{{ "Search" if job.kind == "search" else "Profile build" }}</h1>
+    <p class="muted sm"><a href="/gigs">&larr; Find work</a></p>
+  </div>
+</section>
+
+{# The fragment inside re-renders itself; the shell around it does not. #}
+<div id="gigjob" data-poll="/gigs/job/{{ job.id }}/card">
+  {% include "_gigjob.html" %}
+</div>
+
+{% endblock %}
