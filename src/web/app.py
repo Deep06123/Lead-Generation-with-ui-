@@ -10,6 +10,7 @@ for manual copy-paste, exactly as PROJECT_GUIDE.md describes.
 
 import csv
 import io
+import re
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -36,6 +37,7 @@ from src.directory import (
 from src.directory import available as available_sources
 from src.directory import filename_for as directory_filename
 from src.directory import find as find_businesses
+from src.gigs import DEFAULT_PROFILE, GigError, load_profile, spec_from_profile
 from src.jobs import (
     ALL_BOARDS,
     DEFAULT_BOARDS,
@@ -70,6 +72,15 @@ from src.scraperbin import ScraperBinaryError
 from src.settings import Settings
 from src.sources.mca import is_register_file as looks_like_register_file
 from src.validator import validate_rows
+from src.web.gigruns import (
+    PROFILE_DIR,
+    GigJobs,
+    estimate_requests,
+    find_profile,
+    list_profiles,
+    validate_yaml,
+)
+from src.web.gigruns import spec_from_form as gig_spec_from_form
 from src.web.runs import (
     RunRegistry,
     RunState,
@@ -184,6 +195,17 @@ def safe_file(directory: Path, name: str) -> Path | None:
     return candidate
 
 
+def _profile_stem(source: str) -> str:
+    """A filename for the profile built from `source`.
+
+    Derived from the CV's own name or the URL's last path segment, so three
+    generated profiles are told apart by something more useful than a number.
+    """
+    tail = source.rstrip("/").rpartition("/")[2] or source
+    cleaned = re.sub(r"[^a-z0-9]+", "-", Path(tail).stem.lower()).strip("-")
+    return f"profile-{cleaned[:40] or 'cv'}"
+
+
 def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
     app = FastAPI(title="Lead Pipeline", docs_url=None, redoc_url=None)
     queue = RunQueue()
@@ -203,6 +225,9 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
     prompts_dir = settings.resolve(settings.prompts_dir)
     icp_path = settings.resolve(settings.icp_file)
     high, medium = load_thresholds(icp_path)
+    config_dir = settings.resolve(PROFILE_DIR)
+    default_profile = settings.resolve(DEFAULT_PROFILE)
+    gig_jobs = GigJobs()
 
     def render(name: str, request: Request, **context: Any) -> HTMLResponse:
         # The shortlist is in the chrome of every page — the nav badge, and
@@ -549,14 +574,6 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
                     "Add it to .env, or untick that source."
                 )
             )
-        if "google_maps_scrape" in chosen and not scraperbin.installed(settings.base_dir):
-            return _home(
-                error=(
-                    "The Google Maps scraper is not installed yet, so that source "
-                    "cannot run. Use the Install button beside the Directories "
-                    "checkboxes — it is a one-off 74 MB download, no key needed."
-                )
-            )
 
         run = _start_find(spec, _read_options(prompt_set, timeout_minutes))
         logger.info("Queued directory search {} — {}", run.id, spec.describe())
@@ -768,6 +785,191 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
 
     # -- prompt sets ----------------------------------------------------
 
+    # -- gigs: finding work for yourself -------------------------------
+    #
+    # A different shape from everything above: no upload, no LLM, no drafts.
+    # A search is twenty minutes of rate-limited network, so it is queued and
+    # polled rather than run inside the request.
+
+    @app.get("/gigs", response_class=HTMLResponse)
+    def gigs_page(
+        request: Request, profile: str = "", notice: str = "", error: str = ""
+    ) -> HTMLResponse:
+        profiles = list_profiles(config_dir)
+        usable = [p for p in profiles if p.usable]
+        chosen = find_profile(config_dir, profile) if profile else None
+        if chosen is None or not chosen.usable:
+            chosen = next((p for p in usable if p.path == default_profile), None) or (
+                usable[0] if usable else None
+            )
+        # What the form's defaults would cost, so the size of the thing is on
+        # screen before the button is pressed rather than after.
+        estimate = 0
+        if chosen is not None:
+            defaults = spec_from_profile(
+                load_profile(chosen.path), results_per_term=50, max_details=60
+            )
+            estimate = estimate_requests(defaults)
+        return render(
+            "gigs.html",
+            request,
+            profiles=profiles,
+            chosen=chosen,
+            estimate=estimate,
+            jobs=gig_jobs.recent(),
+            active=gig_jobs.active(),
+            has_api_key=settings.has_api_key,
+            llm=settings.describe_llm(),
+            key_env=resolve_provider(settings.llm_provider).key_env,
+            configured_proxies=len(settings.scrape_proxies),
+            notice=notice,
+            error=error,
+        )
+
+    @app.post("/gigs/search")
+    def start_gig_search(
+        profile: str = Form(""),
+        terms: str = Form(""),
+        locations: str = Form(""),
+        anywhere: str = Form(""),
+        results_per_term: int = Form(50),
+        hours_old: int = Form(0),
+        max_details: int = Form(60),
+        detail_workers: int = Form(4),
+        refresh_cache: str = Form(""),
+        new_only: str = Form(""),
+        proxies: str = Form(""),
+    ) -> Response:
+        entry = find_profile(config_dir, profile)
+        if entry is None or not entry.usable:
+            return _redirect("/gigs", error="Pick a profile that loads before searching.")
+        if busy := gig_jobs.active():
+            return _redirect(
+                "/gigs",
+                error=(
+                    f"A {busy.kind} job is already running. LinkedIn rate-limits by IP, "
+                    "so a second search would only make the first one worse — wait for it."
+                ),
+            )
+
+        loaded = load_profile(entry.path)
+        spec = gig_spec_from_form(
+            loaded,
+            {
+                "terms": terms,
+                "locations": locations,
+                "anywhere": anywhere,
+                "results_per_term": results_per_term,
+                "hours_old": hours_old,
+                "max_details": max_details,
+                "detail_workers": detail_workers,
+                "refresh_cache": refresh_cache,
+                "proxies": proxies,
+            },
+            settings.scrape_proxies,
+        )
+        job = gig_jobs.search(
+            spec,
+            loaded,
+            settings,
+            new_only=str(new_only).lower() in {"1", "true", "on", "yes"},
+        )
+        return RedirectResponse(f"/gigs/job/{job.id}", status_code=303)
+
+    @app.get("/gigs/job/{job_id}", response_class=HTMLResponse)
+    def gig_job_page(request: Request, job_id: str) -> HTMLResponse:
+        job = gig_jobs.get(job_id)
+        if job is None:
+            return render("not_found.html", request, run_id=job_id)
+        return render("gigjob.html", request, job=job)
+
+    @app.get("/gigs/job/{job_id}/card", response_class=HTMLResponse)
+    def gig_job_card(request: Request, job_id: str) -> HTMLResponse:
+        """The polled fragment: progress while it runs, leads when it is done."""
+        job = gig_jobs.get(job_id)
+        if job is None:
+            return HTMLResponse("<p class='err'>That job is gone.</p>")
+        return render("_gigjob.html", request, job=job)
+
+    @app.post("/gigs/profile")
+    async def create_gig_profile(
+        cv: UploadFile | None = File(default=None),
+        url: str = Form(""),
+    ) -> Response:
+        """Build a profile from an uploaded CV or a public profile URL."""
+        if not settings.has_api_key:
+            key = resolve_provider(settings.llm_provider).key_env
+            return _redirect(
+                "/gigs",
+                error=f"{key} is not set, so a CV cannot be read into a profile.",
+            )
+        if busy := gig_jobs.active():
+            return _redirect("/gigs", error=f"Wait for the running {busy.kind} job to finish.")
+
+        source = url.strip()
+        if cv is not None and cv.filename:
+            # Uploads land beside the runs rather than in config/, so a CV is
+            # never mistaken for a profile by the picker.
+            target = uploads_dir / "cvs" / Path(cv.filename).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(await cv.read())
+            source = str(target)
+        if not source:
+            return _redirect("/gigs", error="Choose a CV file, or paste a profile URL.")
+
+        stem = _profile_stem(source)
+        destination = config_dir / f"{stem}.yaml"
+        if destination.exists():
+            destination = config_dir / f"{stem}-{datetime.now():%H%M%S}.yaml"
+        job = gig_jobs.build_profile(source, destination, default_profile, settings)
+        return RedirectResponse(f"/gigs/job/{job.id}", status_code=303)
+
+    @app.get("/gigs/profile/{name}", response_class=HTMLResponse)
+    def edit_gig_profile(
+        request: Request, name: str, notice: str = "", error: str = ""
+    ) -> HTMLResponse:
+        entry = find_profile(config_dir, name)
+        if entry is None:
+            return render("not_found.html", request, run_id=name)
+        return render(
+            "gig_profile.html",
+            request,
+            entry=entry,
+            text=entry.path.read_text(encoding="utf-8"),
+            notice=notice,
+            error=error,
+        )
+
+    @app.post("/gigs/profile/{name}/save")
+    def save_gig_profile(name: str, text: str = Form("")) -> Response:
+        entry = find_profile(config_dir, name)
+        if entry is None:
+            return _redirect("/gigs", error="No such profile.")
+        try:
+            validate_yaml(text, entry.path)
+        except GigError as exc:
+            # Deliberately not written. A profile that does not load would
+            # fail twenty minutes into the run it breaks, not here.
+            return _redirect(f"/gigs/profile/{name}", error=f"Not saved — {exc}")
+        entry.path.write_text(text, encoding="utf-8")
+        logger.info("Saved gig profile {}", name)
+        return _redirect(f"/gigs/profile/{name}", notice="Saved.")
+
+    @app.post("/gigs/profile/{name}/delete")
+    def delete_gig_profile(name: str) -> Response:
+        entry = find_profile(config_dir, name)
+        if entry is None:
+            return _redirect("/gigs", error="No such profile.")
+        if entry.path == default_profile:
+            return _redirect(
+                "/gigs",
+                error="That is the shipped template every generated profile copies its "
+                "signal tables from. Edit it rather than deleting it.",
+            )
+        entry.path.unlink()
+        logger.info("Deleted gig profile {}", name)
+        return _redirect("/gigs", notice=f"Deleted profile '{name}'.")
+
     @app.get("/prompts", response_class=HTMLResponse)
     def prompts_page(request: Request, notice: str = "", error: str = "") -> HTMLResponse:
         return render(
@@ -872,12 +1074,57 @@ def create_app(settings: Settings, concurrency: int = 8) -> FastAPI:
             logger.warning("Could not copy scrape into input/: {}", exc)
         return True
 
+    def _fetch_scraper_for(run: RunState, spec: DirectorySpec) -> bool:
+        """Install the Maps scraper binary if this search needs one.
+
+        False means the download failed and the run is already marked
+        errored. A search that does not use `google_maps_scrape`, or a
+        machine that already has the binary, costs nothing here.
+        """
+        if "google_maps_scrape" not in spec.sources or scraperbin.installed(settings.base_dir):
+            return True
+
+        last = -1
+
+        def on_progress(done: int, total: int) -> None:
+            nonlocal last
+            percent = int(done * 100 / total) if total else 0
+            # Only on a whole percent — this fires every megabyte, and each
+            # update writes the run's state file.
+            if percent != last:
+                last = percent
+                scraper_install["percent"] = percent
+                run.scrape_note = f"Fetching the Google Maps scraper (74 MB) — {percent}%"
+                save_state(run)
+
+        scraper_install.update(running=True, percent=0, error="")
+        try:
+            scraperbin.ensure(settings.base_dir, on_progress)
+        except ScraperBinaryError as exc:
+            scraper_install["error"] = str(exc)
+            run.status = "error"
+            run.error = f"Could not fetch the Google Maps scraper: {exc}"
+            save_state(run)
+            return False
+        finally:
+            scraper_install["running"] = False
+
+        run.scrape_note = spec.describe()
+        save_state(run)
+        return True
+
     def _find_into(run: RunState, spec: DirectorySpec) -> bool:
         """Search directories for `run`. False means the run is already finished."""
         run.status = "scraping"
         run.scrape_kind = "directory"
         run.scrape_note = spec.describe()
         save_state(run)
+        # The scraper source fetches its own binary, but that is 74 MB and
+        # the first run on a new machine would sit on "searching" for
+        # minutes with nothing to show. Pull it here instead, where the
+        # run page can report the download as progress.
+        if not _fetch_scraper_for(run, spec):
+            return False
         try:
             result = find_businesses(spec, run.upload_path)
         except DirectoryError as exc:

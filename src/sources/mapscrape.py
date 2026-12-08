@@ -9,13 +9,14 @@ one is for volume, and for the column `places` will never sell you —
 
 Nothing here scrapes anything itself, and nothing here needs a service
 running somewhere else. `src.scraperbin` keeps the scraper binary in
-`vendor/`; a search writes the query to a file, runs the binary once, and
-reads the CSV it leaves behind:
+`vendor/` and fetches it on the first search that needs one; a search
+writes the query to a file, runs the binary once, and reads the CSV it
+leaves behind:
 
     google_maps_scraper -input queries.txt -results out.csv -depth 3 -email
 
 So this module is a subprocess call with a CSV parser attached, and the
-failures it can have are "the binary is not installed yet", "it exited
+failures it can have are "the binary could not be fetched", "it exited
 badly" and "it ran too long" — all three say which.
 
 A search takes tens of seconds, not the fraction of a second `places`
@@ -37,8 +38,7 @@ from pathlib import Path
 from loguru import logger
 
 from src.directory import DirectoryError, DirectorySpec, Listing, register
-from src.scraperbin import BIN_ENV, ScraperBinaryError, installed
-from src.scraperbin import path as binary_path
+from src.scraperbin import ScraperBinaryError, ensure
 from src.sources.places import city_from_address
 
 SOURCE = "google_maps_scrape"
@@ -232,20 +232,6 @@ def parse_csv(text: str) -> list[Listing]:
 # --------------------------------------------------------------------------
 
 
-def _not_installed() -> DirectoryError:
-    where = os.getenv(BIN_ENV, "").strip()
-    if where:
-        return DirectoryError(
-            f"{BIN_ENV} points at {where}, and there is no runnable binary "
-            "there. Fix the path, or unset it to let this project fetch one."
-        )
-    return DirectoryError(
-        "the Google Maps scraper is not installed yet. Fetch it with "
-        "`lead-pipeline scraper install` (a 74 MB download into vendor/), or "
-        "use the button on the dashboard. It needs no key and no account."
-    )
-
-
 def _explain_exit(code: int, stderr: str) -> str:
     tail = stderr.strip()[-STDERR_TAIL:]
     hints = {
@@ -263,10 +249,10 @@ def _explain_exit(code: int, stderr: str) -> str:
 def search(spec: DirectorySpec) -> list[Listing]:
     if not spec.query.strip():
         raise DirectoryError("Enter what to search for, e.g. 'dentists'.")
-    if not installed():
-        raise _not_installed()
+    # Fetched here, once, if this machine has never run a scrape before —
+    # so a fresh clone searches Maps without an install step first.
     try:
-        binary = binary_path()
+        binary = ensure()
     except ScraperBinaryError as exc:
         raise DirectoryError(str(exc)) from None
 

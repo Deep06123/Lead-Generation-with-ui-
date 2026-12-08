@@ -11,6 +11,12 @@ The binary is ~74 MB and is **not** committed: `vendor/` is ignored, and
 against the project's own published SHA-256, because this downloads an
 executable and runs it.
 
+Nobody has to ask for that download. `ensure()` is what callers use, and
+it installs the binary the first time a scrape actually needs it — so a
+fresh clone runs a Maps search without an install step. `install()` stays
+for the button and the CLI command, which only bring that fetch forward.
+Set `MAPS_SCRAPER_AUTO_INSTALL=0` to refuse the automatic one.
+
 First run also costs a browser: the scraper installs Playwright's Chromium
 into `~/.cache/ms-playwright` by itself, once, and that is another few
 hundred MB. Nothing here does that — the binary does it when it starts.
@@ -24,6 +30,7 @@ import platform
 import stat
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -35,6 +42,7 @@ REPO = "gosom/google-maps-scraper"
 RELEASE = f"https://github.com/{REPO}/releases/download/v{VERSION}"
 
 BIN_ENV = "MAPS_SCRAPER_BIN"
+AUTO_ENV = "MAPS_SCRAPER_AUTO_INSTALL"
 VENDOR_DIR = Path("vendor")
 
 DOWNLOAD_TIMEOUT = 300.0
@@ -195,6 +203,55 @@ def install(
 
     logger.info("Installed the Google Maps scraper: {} ({} bytes)", target, done)
     return target
+
+
+# One download at a time, however many searches ask for it. Two runs
+# starting together would otherwise each fetch 74 MB, and the loser's
+# rename would land on top of a binary the winner may already be running.
+_install_lock = threading.Lock()
+
+
+def auto_install_allowed() -> bool:
+    """Whether a scrape may fetch the binary itself. On unless told otherwise."""
+    return os.getenv(AUTO_ENV, "").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def ensure(
+    base_dir: Path | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    """The binary, installing it first if it is not there yet.
+
+    This is what a scrape calls. The common case is a file that already
+    exists and a `path()` returned straight away; the first run on a new
+    machine pays for one download instead of failing with instructions.
+
+    Raises `ScraperBinaryError` when there is nothing to be done
+    automatically — `MAPS_SCRAPER_BIN` set to a path with no binary at it,
+    an unsupported platform, a refused auto-install, or a download that
+    would not verify.
+    """
+    target = path(base_dir)  # raises for a platform with no published build
+    if installed(base_dir):
+        return target
+
+    if override := os.getenv(BIN_ENV, "").strip():
+        raise ScraperBinaryError(
+            f"{BIN_ENV} points at {override}, and there is no runnable binary "
+            f"there. Fix the path, or unset it to let this project fetch one."
+        )
+    if not auto_install_allowed():
+        raise ScraperBinaryError(
+            f"the Google Maps scraper is not installed and {AUTO_ENV} is off. "
+            f"Fetch it with `lead-pipeline scraper install`, or unset {AUTO_ENV}."
+        )
+
+    with _install_lock:
+        # Another thread may have finished the download while we waited.
+        if installed(base_dir):
+            return target
+        logger.info("Google Maps scraper missing — fetching it (one-off, ~74 MB)")
+        return install(base_dir, on_progress)
 
 
 def remove(base_dir: Path | None = None) -> bool:

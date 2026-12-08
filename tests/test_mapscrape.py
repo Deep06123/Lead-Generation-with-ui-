@@ -246,11 +246,50 @@ def test_a_changed_csv_format_is_called_out_by_name(tmp_path: Path, scraper: Any
 # -- failing loudly -------------------------------------------------------
 
 
-def test_a_missing_binary_says_how_to_get_one(
+def test_a_missing_binary_is_fetched_rather_than_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The whole point: a fresh machine searches without an install step."""
     monkeypatch.delenv(scraperbin.BIN_ENV, raising=False)
+    monkeypatch.delenv(scraperbin.AUTO_ENV, raising=False)
     monkeypatch.chdir(tmp_path)  # no vendor/ here
+    asked: list[Path] = []
+
+    def fake_install(base_dir: Path | None = None, on_progress: Any = None) -> Path:
+        target = scraperbin.path(base_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("#!/bin/sh\nexit 0\n")
+        target.chmod(target.stat().st_mode | stat.S_IXUSR)
+        asked.append(target)
+        return target
+
+    monkeypatch.setattr(scraperbin, "install", fake_install)
+    find(SPEC, tmp_path / "biz.csv")
+
+    assert asked, "the search should have fetched the binary itself"
+
+
+def test_a_second_search_does_not_fetch_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scraper: Any
+) -> None:
+    scraper("")  # already installed, via the BIN_ENV override
+    monkeypatch.delenv(scraperbin.AUTO_ENV, raising=False)
+    monkeypatch.setattr(
+        scraperbin,
+        "install",
+        lambda *a, **k: pytest.fail("installed already — nothing to fetch"),
+    )
+
+    find(SPEC, tmp_path / "biz.csv")
+
+
+def test_the_automatic_fetch_can_be_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`MAPS_SCRAPER_AUTO_INSTALL=0` for anyone who wants the 74 MB deliberate."""
+    monkeypatch.delenv(scraperbin.BIN_ENV, raising=False)
+    monkeypatch.setenv(scraperbin.AUTO_ENV, "0")
+    monkeypatch.chdir(tmp_path)
 
     with pytest.raises(DirectoryError, match="scraper install"):
         find(SPEC, tmp_path / "biz.csv")
@@ -407,7 +446,8 @@ def test_the_dashboard_offers_to_install_the_scraper_when_it_is_missing(
     page = _home()
 
     assert 'action="/scraper/install"' in page
-    assert "Install the scraper" in page
+    assert "Get the scraper now" in page
+    assert "the first search fetches it by itself" in page
 
 
 def test_the_dashboard_says_the_scraper_is_ready_once_it_is(
@@ -418,13 +458,20 @@ def test_the_dashboard_says_the_scraper_is_ready_once_it_is(
     page = _home()
 
     assert "Scraper ready" in page
-    assert "Install the scraper" not in page
+    assert "Get the scraper now" not in page
 
 
-def test_a_search_is_refused_rather_than_failed_when_the_scraper_is_missing(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_search_fetches_the_scraper_instead_of_refusing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import tempfile
+    """A missing binary is a download the run reports, not a dead end.
+
+    The download is stubbed into a failure, because what is under test is
+    that the search *starts* and that the fetch is wired to the run's own
+    progress — not that GitHub is reachable from a test machine.
+    """
+    import json
+    import time
 
     from fastapi.testclient import TestClient
 
@@ -432,16 +479,33 @@ def test_a_search_is_refused_rather_than_failed_when_the_scraper_is_missing(
     from src.web.app import create_app
 
     monkeypatch.delenv(scraperbin.BIN_ENV, raising=False)
-    client = TestClient(create_app(Settings(base_dir=Path(tempfile.mkdtemp()))))
+    monkeypatch.delenv(scraperbin.AUTO_ENV, raising=False)
+
+    def fake_ensure(base_dir: Any = None, on_progress: Any = None) -> Path:
+        if on_progress:
+            on_progress(37_000_000, 74_000_000)
+        raise scraperbin.ScraperBinaryError("github said no")
+
+    monkeypatch.setattr(scraperbin, "ensure", fake_ensure)
+    client = TestClient(create_app(Settings(base_dir=tmp_path)))
 
     response = client.post(
         "/find",
         data={"query": "dentists", "sources": ["google_maps_scrape"]},
-        follow_redirects=True,
+        follow_redirects=False,
     )
+    assert response.status_code == 303, "started, not refused on the form"
+    run_id = response.headers["location"].split("/")[-1]
 
-    assert "not installed yet" in response.text
-    assert "Install button" in response.text
+    state_file = tmp_path / "uploads" / run_id / "run.json"
+    for _ in range(100):
+        if state_file.exists() and json.loads(state_file.read_text())["status"] == "error":
+            break
+        time.sleep(0.05)
+
+    state = json.loads(state_file.read_text())
+    assert "github said no" in state["error"]
+    assert "74 MB) — 50%" in state["scrape_note"], "the download showed as progress"
 
 
 # -- the binary itself ----------------------------------------------------
@@ -559,6 +623,44 @@ def test_a_verified_binary_is_installed_and_made_runnable(
     assert os.access(target, os.X_OK)
     assert scraperbin.installed(tmp_path)
     assert seen, "progress is reported, so the dashboard can show a bar"
+
+
+def test_ensure_installs_once_and_then_gets_out_of_the_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(scraperbin.BIN_ENV, raising=False)
+    monkeypatch.delenv(scraperbin.AUTO_ENV, raising=False)
+    calls: list[Path] = []
+
+    def fake_install(base_dir: Path | None = None, on_progress: Any = None) -> Path:
+        target = scraperbin.path(base_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("#!/bin/sh\nexit 0\n")
+        target.chmod(target.stat().st_mode | stat.S_IXUSR)
+        calls.append(target)
+        return target
+
+    monkeypatch.setattr(scraperbin, "install", fake_install)
+
+    first = scraperbin.ensure(tmp_path)
+    second = scraperbin.ensure(tmp_path)
+
+    assert first == second == scraperbin.path(tmp_path)
+    assert len(calls) == 1, "the second caller uses what the first fetched"
+
+
+def test_ensure_will_not_fetch_a_binary_someone_else_manages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`MAPS_SCRAPER_BIN` is a promise to supply it; a wrong path is a typo."""
+    monkeypatch.setenv(scraperbin.BIN_ENV, str(tmp_path / "nowhere"))
+    monkeypatch.delenv(scraperbin.AUTO_ENV, raising=False)
+    monkeypatch.setattr(
+        scraperbin, "install", lambda *a, **k: pytest.fail("must not download")
+    )
+
+    with pytest.raises(scraperbin.ScraperBinaryError, match=scraperbin.BIN_ENV):
+        scraperbin.ensure(tmp_path)
 
 
 def _patch_httpx(monkeypatch: pytest.MonkeyPatch, transport: Any) -> None:
